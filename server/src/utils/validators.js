@@ -1,0 +1,477 @@
+import mongoose from 'mongoose';
+import AppError from './AppError.js';
+import { normalizeInviteCode } from './inviteCode.js';
+import { RECIPE_CATEGORIES } from '../models/Recipe.js';
+import { MEAL_TYPES } from '../models/MealPlan.js';
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+const requireNonEmptyString = (value, fieldName) => {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new AppError(`${fieldName} is required.`, 400);
+  }
+  return value.trim();
+};
+
+export const validateRegisterInput = (body = {}) => {
+  const name = requireNonEmptyString(body.name, 'Name');
+  if (name.length < 2 || name.length > 80) {
+    throw new AppError('Name must be between 2 and 80 characters.', 400);
+  }
+
+  const email = requireNonEmptyString(body.email, 'Email').toLowerCase();
+  if (!EMAIL_REGEX.test(email)) {
+    throw new AppError('Please provide a valid email address.', 400);
+  }
+
+  if (typeof body.password !== 'string' || body.password.length < 8) {
+    throw new AppError('Password must be at least 8 characters long.', 400);
+  }
+  if (body.password.length > 128) {
+    throw new AppError('Password must be at most 128 characters long.', 400);
+  }
+
+  return { name, email, password: body.password };
+};
+
+export const validateLoginInput = (body = {}) => {
+  const email = requireNonEmptyString(body.email, 'Email').toLowerCase();
+  if (!EMAIL_REGEX.test(email)) {
+    throw new AppError('Please provide a valid email address.', 400);
+  }
+
+  if (typeof body.password !== 'string' || !body.password) {
+    throw new AppError('Password is required.', 400);
+  }
+
+  return { email, password: body.password };
+};
+
+export const validateCreateHouseholdInput = (body = {}) => {
+  const name = requireNonEmptyString(body.name, 'Household name');
+  if (name.length < 2 || name.length > 100) {
+    throw new AppError('Household name must be between 2 and 100 characters.', 400);
+  }
+
+  let description = '';
+  if (body.description !== undefined && body.description !== null) {
+    if (typeof body.description !== 'string') {
+      throw new AppError('Household description must be a string.', 400);
+    }
+    description = body.description.trim();
+    if (description.length > 300) {
+      throw new AppError('Household description must be at most 300 characters.', 400);
+    }
+  }
+
+  return { name, description };
+};
+
+export const validateJoinHouseholdInput = (body = {}) => {
+  const rawCode = requireNonEmptyString(body.inviteCode, 'Invite code');
+  const inviteCode = normalizeInviteCode(rawCode);
+
+  if (inviteCode.length < 6 || inviteCode.length > 16 || !/^[A-Z0-9]+$/.test(inviteCode)) {
+    throw new AppError('Invite code format is invalid.', 400);
+  }
+
+  return { inviteCode };
+};
+
+const parseNumberField = (value, fieldName, { min = 0, max = Number.MAX_SAFE_INTEGER, integer = false } = {}) => {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
+    throw new AppError(`${fieldName} is required.`, 400);
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    throw new AppError(`${fieldName} must be a valid number.`, 400);
+  }
+  if (integer && !Number.isInteger(num)) {
+    throw new AppError(`${fieldName} must be a whole number.`, 400);
+  }
+  if (num < min || num > max) {
+    throw new AppError(`${fieldName} must be between ${min} and ${max}.`, 400);
+  }
+  return num;
+};
+
+const validateImageUrl = (value) => {
+  if (value === undefined || value === null || value === '') {
+    return '';
+  }
+  if (typeof value !== 'string') {
+    throw new AppError('Image must be a URL string.', 400);
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return '';
+  }
+  if (trimmed.length > 500) {
+    throw new AppError('Image URL must be at most 500 characters.', 400);
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new AppError('Image must be a valid HTTP or HTTPS URL.', 400);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new AppError('Image URL must use http or https protocol.', 400);
+  }
+  return trimmed;
+};
+
+const validateIngredientsList = (ingredients) => {
+  if (!Array.isArray(ingredients) || ingredients.length === 0) {
+    throw new AppError('At least one ingredient is required.', 400);
+  }
+  if (ingredients.length > 100) {
+    throw new AppError('Ingredients list cannot exceed 100 items.', 400);
+  }
+
+  return ingredients.map((item, idx) => {
+    if (!item || typeof item !== 'object') {
+      throw new AppError(`Ingredient #${idx + 1} must be an object.`, 400);
+    }
+    const name = requireNonEmptyString(item.name, `Ingredient #${idx + 1} name`);
+    if (name.length > 100) {
+      throw new AppError(`Ingredient #${idx + 1} name must be at most 100 characters.`, 400);
+    }
+    const quantity = parseNumberField(item.quantity, `Ingredient #${idx + 1} quantity`, {
+      min: 0,
+      max: 100000,
+    });
+
+    let unit = '';
+    if (item.unit !== undefined && item.unit !== null) {
+      if (typeof item.unit !== 'string') {
+        throw new AppError(`Ingredient #${idx + 1} unit must be a string.`, 400);
+      }
+      unit = item.unit.trim();
+      if (unit.length > 40) {
+        throw new AppError(`Ingredient #${idx + 1} unit must be at most 40 characters.`, 400);
+      }
+    }
+
+    return { name, quantity, unit };
+  });
+};
+
+const validateInstructionsList = (instructions) => {
+  if (!Array.isArray(instructions) || instructions.length === 0) {
+    throw new AppError('At least one instruction step is required.', 400);
+  }
+  if (instructions.length > 100) {
+    throw new AppError('Instructions list cannot exceed 100 steps.', 400);
+  }
+
+  return instructions.map((step, idx) => {
+    const trimmed = requireNonEmptyString(step, `Instruction step #${idx + 1}`);
+    if (trimmed.length > 1000) {
+      throw new AppError(`Instruction step #${idx + 1} must be at most 1000 characters.`, 400);
+    }
+    return trimmed;
+  });
+};
+
+const validateDietaryTagsList = (dietaryTags) => {
+  if (dietaryTags === undefined || dietaryTags === null) {
+    return [];
+  }
+  if (!Array.isArray(dietaryTags)) {
+    throw new AppError('Dietary tags must be an array of strings.', 400);
+  }
+  const normalized = [];
+  const seen = new Set();
+  for (const tag of dietaryTags) {
+    if (typeof tag !== 'string') {
+      throw new AppError('Each dietary tag must be a string.', 400);
+    }
+    const clean = tag.trim().toLowerCase();
+    if (clean && clean.length <= 40 && !seen.has(clean)) {
+      seen.add(clean);
+      normalized.push(clean);
+    }
+  }
+  return normalized;
+};
+
+export const validateCreateRecipeInput = (body = {}) => {
+  const name = requireNonEmptyString(body.name, 'Recipe name');
+  if (name.length < 2 || name.length > 120) {
+    throw new AppError('Recipe name must be between 2 and 120 characters.', 400);
+  }
+
+  let description = '';
+  if (body.description !== undefined && body.description !== null) {
+    if (typeof body.description !== 'string') {
+      throw new AppError('Description must be a string.', 400);
+    }
+    description = body.description.trim();
+    if (description.length > 1000) {
+      throw new AppError('Description must be at most 1000 characters.', 400);
+    }
+  }
+
+  const category = requireNonEmptyString(body.category, 'Category').toLowerCase();
+  if (!RECIPE_CATEGORIES.includes(category)) {
+    throw new AppError(`Category must be one of: ${RECIPE_CATEGORIES.join(', ')}.`, 400);
+  }
+
+  let cuisine = 'General';
+  if (body.cuisine !== undefined && body.cuisine !== null && String(body.cuisine).trim() !== '') {
+    if (typeof body.cuisine !== 'string') {
+      throw new AppError('Cuisine must be a string.', 400);
+    }
+    cuisine = body.cuisine.trim();
+    if (cuisine.length > 60) {
+      throw new AppError('Cuisine must be at most 60 characters.', 400);
+    }
+  }
+
+  const ingredients = validateIngredientsList(body.ingredients);
+  const instructions = validateInstructionsList(body.instructions);
+  const preparationTime = parseNumberField(body.preparationTime, 'Preparation time', {
+    min: 0,
+    max: 1440,
+  });
+  const cookingTime = parseNumberField(body.cookingTime, 'Cooking time', {
+    min: 0,
+    max: 1440,
+  });
+  const servings = parseNumberField(body.servings, 'Servings', {
+    min: 1,
+    max: 100,
+    integer: true,
+  });
+  const dietaryTags = validateDietaryTagsList(body.dietaryTags);
+  const image = validateImageUrl(body.image);
+
+  return {
+    name,
+    description,
+    category,
+    cuisine,
+    ingredients,
+    instructions,
+    preparationTime,
+    cookingTime,
+    servings,
+    dietaryTags,
+    image,
+  };
+};
+
+export const validateUpdateRecipeInput = (body = {}) => {
+  const updates = {};
+
+  if (body.name !== undefined) {
+    const name = requireNonEmptyString(body.name, 'Recipe name');
+    if (name.length < 2 || name.length > 120) {
+      throw new AppError('Recipe name must be between 2 and 120 characters.', 400);
+    }
+    updates.name = name;
+  }
+
+  if (body.description !== undefined) {
+    if (body.description === null) {
+      updates.description = '';
+    } else if (typeof body.description !== 'string') {
+      throw new AppError('Description must be a string.', 400);
+    } else {
+      const description = body.description.trim();
+      if (description.length > 1000) {
+        throw new AppError('Description must be at most 1000 characters.', 400);
+      }
+      updates.description = description;
+    }
+  }
+
+  if (body.category !== undefined) {
+    const category = requireNonEmptyString(body.category, 'Category').toLowerCase();
+    if (!RECIPE_CATEGORIES.includes(category)) {
+      throw new AppError(`Category must be one of: ${RECIPE_CATEGORIES.join(', ')}.`, 400);
+    }
+    updates.category = category;
+  }
+
+  if (body.cuisine !== undefined) {
+    if (typeof body.cuisine !== 'string') {
+      throw new AppError('Cuisine must be a string.', 400);
+    }
+    const cuisine = body.cuisine.trim() || 'General';
+    if (cuisine.length > 60) {
+      throw new AppError('Cuisine must be at most 60 characters.', 400);
+    }
+    updates.cuisine = cuisine;
+  }
+
+  if (body.ingredients !== undefined) {
+    updates.ingredients = validateIngredientsList(body.ingredients);
+  }
+
+  if (body.instructions !== undefined) {
+    updates.instructions = validateInstructionsList(body.instructions);
+  }
+
+  if (body.preparationTime !== undefined) {
+    updates.preparationTime = parseNumberField(body.preparationTime, 'Preparation time', {
+      min: 0,
+      max: 1440,
+    });
+  }
+
+  if (body.cookingTime !== undefined) {
+    updates.cookingTime = parseNumberField(body.cookingTime, 'Cooking time', {
+      min: 0,
+      max: 1440,
+    });
+  }
+
+  if (body.servings !== undefined) {
+    updates.servings = parseNumberField(body.servings, 'Servings', {
+      min: 1,
+      max: 100,
+      integer: true,
+    });
+  }
+
+  if (body.dietaryTags !== undefined) {
+    updates.dietaryTags = validateDietaryTagsList(body.dietaryTags);
+  }
+
+  if (body.image !== undefined) {
+    updates.image = validateImageUrl(body.image);
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw new AppError('At least one recipe field must be provided to update.', 400);
+  }
+
+  return updates;
+};
+
+export const parseIsoDateOnly = (value, fieldName = 'Date') => {
+  const raw = requireNonEmptyString(value, fieldName);
+  const match = DATE_ONLY_REGEX.exec(raw);
+  if (!match) {
+    throw new AppError(`${fieldName} must be in YYYY-MM-DD format.`, 400);
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    throw new AppError(`${fieldName} is not a valid calendar date.`, 400);
+  }
+
+  return parsed;
+};
+
+export const formatDateOnly = (date) => {
+  const d = new Date(date);
+  return d.toISOString().slice(0, 10);
+};
+
+export const getDefaultWeekStart = () => {
+  const now = new Date();
+  const utcDay = now.getUTCDay();
+  const diffToMonday = utcDay === 0 ? -6 : 1 - utcDay;
+  return new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + diffToMonday)
+  );
+};
+
+export const validateCreateMealPlanInput = (body = {}) => {
+  const recipeId = requireNonEmptyString(body.recipeId, 'Recipe ID');
+  if (!mongoose.Types.ObjectId.isValid(recipeId)) {
+    throw new AppError('Invalid recipe ID.', 400);
+  }
+
+  const date = parseIsoDateOnly(body.date, 'Meal date');
+  const mealType = requireNonEmptyString(body.mealType, 'Meal type').toLowerCase();
+  if (!MEAL_TYPES.includes(mealType)) {
+    throw new AppError(`Meal type must be one of: ${MEAL_TYPES.join(', ')}.`, 400);
+  }
+
+  let servings;
+  if (body.servings !== undefined && body.servings !== null && body.servings !== '') {
+    servings = parseNumberField(body.servings, 'Servings', {
+      min: 1,
+      max: 100,
+      integer: true,
+    });
+  }
+
+  let notes = '';
+  if (body.notes !== undefined && body.notes !== null) {
+    if (typeof body.notes !== 'string') {
+      throw new AppError('Notes must be a string.', 400);
+    }
+    notes = body.notes.trim();
+    if (notes.length > 300) {
+      throw new AppError('Notes must be at most 300 characters.', 400);
+    }
+  }
+
+  return { recipeId, date, mealType, servings, notes };
+};
+
+export const validateUpdateMealPlanInput = (body = {}) => {
+  const updates = {};
+
+  if (body.recipeId !== undefined) {
+    const recipeId = requireNonEmptyString(body.recipeId, 'Recipe ID');
+    if (!mongoose.Types.ObjectId.isValid(recipeId)) {
+      throw new AppError('Invalid recipe ID.', 400);
+    }
+    updates.recipeId = recipeId;
+  }
+
+  if (body.date !== undefined) {
+    updates.date = parseIsoDateOnly(body.date, 'Meal date');
+  }
+
+  if (body.mealType !== undefined) {
+    const mealType = requireNonEmptyString(body.mealType, 'Meal type').toLowerCase();
+    if (!MEAL_TYPES.includes(mealType)) {
+      throw new AppError(`Meal type must be one of: ${MEAL_TYPES.join(', ')}.`, 400);
+    }
+    updates.mealType = mealType;
+  }
+
+  if (body.servings !== undefined) {
+    updates.servings = parseNumberField(body.servings, 'Servings', {
+      min: 1,
+      max: 100,
+      integer: true,
+    });
+  }
+
+  if (body.notes !== undefined) {
+    if (body.notes === null) {
+      updates.notes = '';
+    } else if (typeof body.notes !== 'string') {
+      throw new AppError('Notes must be a string.', 400);
+    } else {
+      const notes = body.notes.trim();
+      if (notes.length > 300) {
+        throw new AppError('Notes must be at most 300 characters.', 400);
+      }
+      updates.notes = notes;
+    }
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw new AppError('At least one meal plan field must be provided to update.', 400);
+  }
+
+  return updates;
+};

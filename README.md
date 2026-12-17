@@ -14,6 +14,9 @@ BazaarBol is a MERN-stack application for collaborative meal planning, grocery m
 bazaarboll/
 ├── client/                 # React + Vite frontend
 │   ├── src/
+│   │   ├── components/     # Shared UI & route guards
+│   │   ├── context/        # Authentication state context
+│   │   ├── pages/          # Auth & household pages
 │   │   ├── services/       # API client utilities
 │   │   ├── App.jsx
 │   │   ├── index.css
@@ -26,10 +29,13 @@ bazaarboll/
 │   ├── src/
 │   │   ├── config/         # Environment & MongoDB setup
 │   │   ├── controllers/    # Route handlers
-│   │   ├── middleware/     # Error & request middleware
+│   │   ├── middleware/     # Auth, household auth & error middleware
+│   │   ├── models/         # Mongoose schemas (User, Household)
 │   │   ├── routes/         # API route definitions
+│   │   ├── utils/          # Token, invite code & validation utilities
 │   │   ├── app.js          # Express application setup
 │   │   └── server.js       # HTTP server entry point
+│   ├── tests/              # Auth & household authorization tests
 │   ├── .env.example
 │   └── package.json
 ├── .gitignore
@@ -53,6 +59,8 @@ PORT=5000
 NODE_ENV=development
 CLIENT_URL=http://localhost:5173
 MONGODB_URI=mongodb+srv://<username>:<password>@<cluster-url>/<database>?retryWrites=true&w=majority
+JWT_SECRET=<replace_with_a_long_random_secret>
+JWT_EXPIRES_IN=7d
 ```
 
 ### Frontend (`client/.env`)
@@ -97,6 +105,13 @@ npm start
 
 The API server runs at `http://localhost:5000` by default.
 Health check endpoint: `GET http://localhost:5000/api/health`
+
+Run backend tests:
+
+```bash
+cd server
+npm test
+```
 
 ### Start Frontend
 

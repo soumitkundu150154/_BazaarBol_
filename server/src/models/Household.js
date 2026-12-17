@@ -1,0 +1,78 @@
+import mongoose from 'mongoose';
+
+const householdMemberSchema = new mongoose.Schema(
+  {
+    user: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    role: {
+      type: String,
+      enum: ['owner', 'member'],
+      default: 'member',
+    },
+    joinedAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  { _id: false }
+);
+
+const householdSchema = new mongoose.Schema(
+  {
+    name: {
+      type: String,
+      required: [true, 'Household name is required'],
+      trim: true,
+      minlength: [2, 'Household name must be at least 2 characters'],
+      maxlength: [100, 'Household name must be at most 100 characters'],
+    },
+    description: {
+      type: String,
+      trim: true,
+      maxlength: [300, 'Description must be at most 300 characters'],
+      default: '',
+    },
+    inviteCode: {
+      type: String,
+      required: true,
+      unique: true,
+      uppercase: true,
+      trim: true,
+    },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    members: {
+      type: [householdMemberSchema],
+      default: [],
+    },
+  },
+  {
+    timestamps: true,
+    toJSON: {
+      transform(_doc, ret) {
+        delete ret.__v;
+        return ret;
+      },
+    },
+  }
+);
+
+householdSchema.index({ 'members.user': 1 });
+
+householdSchema.methods.hasMember = function hasMember(userId) {
+  const targetId = String(userId);
+  return this.members.some((entry) => {
+    const memberId = entry.user?._id ? entry.user._id : entry.user;
+    return String(memberId) === targetId;
+  });
+};
+
+const Household = mongoose.model('Household', householdSchema);
+
+export default Household;
