@@ -268,12 +268,32 @@ export default function HouseholdsPage() {
                     </p>
                   </div>
 
-                  <Link
-                    to={`/households/${household.id}`}
-                    className="inline-flex items-center justify-center rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800"
-                  >
-                    View Details
-                  </Link>
+                  <div className="flex flex-wrap gap-2">
+                    <Link
+                      to={`/households/${household.id}/meal-plan`}
+                      className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Meal Plan
+                    </Link>
+                    <Link
+                      to={`/households/${household.id}/pantry`}
+                      className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Pantry
+                    </Link>
+                    <Link
+                      to={`/households/${household.id}/grocery-list`}
+                      className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Grocery List
+                    </Link>
+                    <Link
+                      to={`/households/${household.id}`}
+                      className="inline-flex items-center justify-center rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                    >
+                      Details
+                    </Link>
+                  </div>
                 </li>
               ))}
             </ul>

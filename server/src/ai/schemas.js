@@ -37,8 +37,8 @@ export const aiMealPlanRequestSchema = z
     prompt: z.string().trim().max(1000).optional().default(''),
     dishName: z.string().trim().max(120).optional().default(''),
     peopleCount: z.preprocess(
-      (val) => (val === undefined || val === null || val === '' ? 2 : val),
-      z.coerce.number().int().min(1).max(100)
+      (val) => (val === undefined || val === null || val === '' ? undefined : val),
+      z.coerce.number().int().min(1).max(100).optional()
     ),
     budget: optionalBudgetSchema.optional().default(null),
     availableIngredients: stringArrayFromInput.optional().default([]),

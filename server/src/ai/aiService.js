@@ -3,6 +3,7 @@ import AppError from '../utils/AppError.js';
 import { scaleIngredients } from '../utils/scaling.js';
 import { createGeminiAdapter } from './adapters/geminiAdapter.js';
 import { createGroqAdapter } from './adapters/groqAdapter.js';
+import { extractContextFromPrompt } from './promptParser.js';
 import { buildMealPlanPrompts } from './prompts.js';
 import { aiMealPlanOutputSchema, aiMealPlanRequestSchema } from './schemas.js';
 
@@ -34,13 +35,23 @@ export const createMealPlanAiService = ({
     async generateMealPlan(rawRequest) {
       const requestParsed = aiMealPlanRequestSchema.safeParse(rawRequest ?? {});
       if (!requestParsed.success) {
-        const message = requestParsed.error.issues
-          .map((issue) => issue.message)
-          .join('; ');
-        throw new AppError(message || 'Invalid AI meal plan request.', 400);
+        const issues = requestParsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        }));
+        const message = issues.map((issue) => issue.message).join('; ');
+        throw new AppError(message || 'Invalid AI meal plan request.', 400, issues);
       }
 
       const input = requestParsed.data;
+      const extracted = extractContextFromPrompt(input.prompt);
+      const resolvedInput = {
+        ...input,
+        peopleCount: input.peopleCount ?? extracted.peopleCount,
+        mealType: input.mealType ?? extracted.mealType,
+        budget: input.budget ?? extracted.budget,
+      };
+
       const config = getConfig();
       const providerName = (config.provider || '').trim().toLowerCase();
 
@@ -52,7 +63,7 @@ export const createMealPlanAiService = ({
       }
 
       const adapter = factories[providerName](config);
-      const prompts = buildMealPlanPrompts(input);
+      const prompts = buildMealPlanPrompts(resolvedInput);
       const providerResult = await adapter.generateMealPlan(prompts);
 
       const outputParsed = aiMealPlanOutputSchema.safeParse(providerResult.rawJson);
@@ -69,12 +80,13 @@ export const createMealPlanAiService = ({
       }
 
       const validated = outputParsed.data;
+      const targetServings = resolvedInput.peopleCount ?? validated.recipe.servings;
       const normalizedIngredients =
-        validated.recipe.servings !== input.peopleCount
+        validated.recipe.servings !== targetServings
           ? scaleIngredients(
               validated.recipe.ingredients,
               validated.recipe.servings,
-              input.peopleCount
+              targetServings
             ).map(({ name, quantity, unit }) => ({ name, quantity, unit }))
           : validated.recipe.ingredients;
 
@@ -83,19 +95,22 @@ export const createMealPlanAiService = ({
           recipe: {
             ...validated.recipe,
             ingredients: normalizedIngredients,
-            servings: input.peopleCount,
+            servings: targetServings,
           },
           alternatives: validated.alternatives,
           notes: validated.notes,
         },
         requestContext: {
-          prompt: input.prompt,
-          dishName: input.dishName,
-          peopleCount: input.peopleCount,
-          budget: input.budget,
-          availableIngredients: input.availableIngredients,
-          preferences: input.preferences,
-          mealType: input.mealType || validated.recipe.category,
+          prompt: resolvedInput.prompt,
+          dishName: resolvedInput.dishName || validated.recipe.name,
+          peopleCount: targetServings,
+          budget: resolvedInput.budget,
+          availableIngredients: resolvedInput.availableIngredients,
+          preferences:
+            resolvedInput.preferences.length > 0
+              ? resolvedInput.preferences
+              : validated.recipe.dietaryTags,
+          mealType: resolvedInput.mealType || validated.recipe.category,
         },
         meta: {
           provider: providerResult.provider,

@@ -13,6 +13,7 @@ import User from '../src/models/User.js';
 import { createGroqAdapter } from '../src/ai/adapters/groqAdapter.js';
 import { createGeminiAdapter } from '../src/ai/adapters/geminiAdapter.js';
 import { createMealPlanAiService } from '../src/ai/aiService.js';
+import { extractContextFromPrompt } from '../src/ai/promptParser.js';
 
 const validAiPayload = {
   recipe: {
@@ -317,6 +318,68 @@ describe('AI Smart Meal Planner (Groq & Gemini Adapters + Zod Validation)', () =
       assert.equal('totalPrice' in groqRes.mealPlan.recipe, false);
       assert.equal('price' in groqRes.mealPlan.recipe.ingredients[0], false);
       assert.equal('estimatedCost' in groqRes.mealPlan.recipe.ingredients[1], false);
+    });
+
+    it('extracts people count, meal slot, and budget automatically from natural-language-only prompts', async () => {
+      assert.deepEqual(extractContextFromPrompt('Chicken biriyani for 6 people'), {
+        peopleCount: 6,
+        mealType: undefined,
+        budget: null,
+      });
+
+      assert.deepEqual(
+        extractContextFromPrompt('Quick vegetarian dinner for four people under 500 BDT'),
+        {
+          peopleCount: 4,
+          mealType: 'dinner',
+          budget: '500 BDT',
+        }
+      );
+
+      let capturedPrompt = '';
+      const service = createMealPlanAiService({
+        getConfig: () => ({
+          provider: 'groq',
+          groqApiKey: 'g-key',
+          groqModel: 'llama-3.3-70b-versatile',
+          geminiApiKey: '',
+          geminiModel: 'gemini-2.5-flash',
+        }),
+        fetchFn: async (_url, init) => {
+          const parsedBody = JSON.parse(init.body);
+          capturedPrompt = parsedBody.messages[1].content;
+          return makeMockResponse({
+            jsonBody: {
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      ...validAiPayload,
+                      recipe: {
+                        ...validAiPayload.recipe,
+                        name: 'Chicken Biriyani',
+                        servings: 2,
+                      },
+                    }),
+                  },
+                },
+              ],
+            },
+          });
+        },
+      });
+
+      const res = await service.generateMealPlan({
+        prompt: 'Chicken biriyani for 6 people',
+      });
+
+      assert.match(capturedPrompt, /People count \(target servings\): 6/);
+      assert.equal(res.mealPlan.recipe.name, 'Chicken Biriyani');
+      assert.equal(res.mealPlan.recipe.servings, 6);
+      assert.equal(res.mealPlan.recipe.ingredients[0].quantity, 3);
+      assert.equal(res.mealPlan.recipe.ingredients[1].quantity, 450);
+      assert.equal(res.requestContext.peopleCount, 6);
+      assert.equal(res.requestContext.dishName, 'Chicken Biriyani');
     });
 
     it('rejects invalid AI schema output using Zod and rejects unsupported AI_PROVIDER', async () => {

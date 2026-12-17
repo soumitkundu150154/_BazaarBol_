@@ -3,6 +3,7 @@ import Recipe, { RECIPE_CATEGORIES } from '../models/Recipe.js';
 import MealPlan from '../models/MealPlan.js';
 import AppError from '../utils/AppError.js';
 import { calculateScaleFactor, scaleIngredients } from '../utils/scaling.js';
+import { cleanupDeletedMealPlansFromGroceries } from './groceryController.js';
 import {
   validateCreateRecipeInput,
   validateUpdateRecipeInput,
@@ -235,8 +236,17 @@ export const deleteRecipe = async (req, res, next) => {
       throw new AppError('Access denied: only the recipe creator can delete this recipe.', 403);
     }
 
+    const affectedMealPlans = await MealPlan.find({ recipe: recipe._id }).select('_id');
+    const affectedMealPlanIds = affectedMealPlans.map((mp) => mp._id);
+
     await Recipe.findByIdAndDelete(recipe._id);
     await MealPlan.deleteMany({ recipe: recipe._id });
+
+    if (affectedMealPlanIds.length > 0) {
+      await cleanupDeletedMealPlansFromGroceries({
+        mealPlanIds: affectedMealPlanIds,
+      });
+    }
 
     res.status(200).json({
       status: 'ok',

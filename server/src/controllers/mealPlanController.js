@@ -3,11 +3,14 @@ import MealPlan from '../models/MealPlan.js';
 import Recipe from '../models/Recipe.js';
 import AppError from '../utils/AppError.js';
 import { calculateScaleFactor, scaleIngredients } from '../utils/scaling.js';
+import { sanitizeRecipe } from './recipeController.js';
+import { cleanupDeletedMealPlansFromGroceries } from './groceryController.js';
 import {
   formatDateOnly,
   getDefaultWeekStart,
   parseIsoDateOnly,
   validateCreateMealPlanInput,
+  validateSaveRecipeMealPlanInput,
   validateUpdateMealPlanInput,
 } from '../utils/validators.js';
 
@@ -202,9 +205,134 @@ export const deleteMealPlan = async (req, res, next) => {
       throw new AppError('Planned meal not found in this household.', 404);
     }
 
+    await cleanupDeletedMealPlansFromGroceries({
+      householdId: req.household._id,
+      mealPlanIds: [deleted._id],
+    });
+
     res.status(200).json({
       status: 'ok',
       message: 'Planned meal deleted successfully.',
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const isTransactionUnsupportedError = (error) => {
+  const message = String(error?.message || '');
+  return (
+    error?.code === 20 ||
+    message.includes('Transaction numbers are only allowed on a replica set member') ||
+    message.includes('does not support transactions')
+  );
+};
+
+export const saveRecipeToHouseholdMealPlan = async (req, res, next) => {
+  try {
+    const {
+      recipe: recipeInput,
+      date,
+      mealType,
+      servings,
+      notes,
+    } = validateSaveRecipeMealPlanInput(req.body);
+
+    const session = await mongoose.startSession();
+    let savedRecipe = null;
+    let savedMealPlan = null;
+
+    try {
+      session.startTransaction();
+
+      const createdRecipes = await Recipe.create(
+        [
+          {
+            ...recipeInput,
+            createdBy: req.user._id,
+          },
+        ],
+        { session }
+      );
+      const createdRecipe = Array.isArray(createdRecipes)
+        ? createdRecipes[0]
+        : createdRecipes;
+
+      const createdMealPlans = await MealPlan.create(
+        [
+          {
+            household: req.household._id,
+            recipe: createdRecipe._id,
+            date,
+            mealType,
+            servings: servings ?? createdRecipe.servings,
+            notes,
+            createdBy: req.user._id,
+            updatedBy: req.user._id,
+          },
+        ],
+        { session }
+      );
+      const createdMealPlan = Array.isArray(createdMealPlans)
+        ? createdMealPlans[0]
+        : createdMealPlans;
+
+      await session.commitTransaction();
+      savedRecipe = createdRecipe;
+      savedMealPlan = createdMealPlan;
+    } catch (txError) {
+      try {
+        await session.abortTransaction();
+      } catch {
+        // Ignore abort errors when transaction is not active.
+      }
+
+      if (!isTransactionUnsupportedError(txError)) {
+        throw txError;
+      }
+
+      // Standalone MongoDB fallback: persist and compensate if second write fails.
+      let fallbackRecipe = null;
+      try {
+        fallbackRecipe = await Recipe.create({
+          ...recipeInput,
+          createdBy: req.user._id,
+        });
+        const fallbackMealPlan = await MealPlan.create({
+          household: req.household._id,
+          recipe: fallbackRecipe._id,
+          date,
+          mealType,
+          servings: servings ?? fallbackRecipe.servings,
+          notes,
+          createdBy: req.user._id,
+          updatedBy: req.user._id,
+        });
+        savedRecipe = fallbackRecipe;
+        savedMealPlan = fallbackMealPlan;
+      } catch (fallbackError) {
+        if (fallbackRecipe?._id) {
+          await Recipe.findByIdAndDelete(fallbackRecipe._id).catch(() => {});
+        }
+        throw fallbackError;
+      }
+    } finally {
+      await session.endSession();
+    }
+
+    const [populatedRecipe, populatedMealPlan] = await Promise.all([
+      Recipe.findById(savedRecipe._id).populate('createdBy', 'name email'),
+      MealPlan.findById(savedMealPlan._id)
+        .populate('recipe')
+        .populate('createdBy', 'name email'),
+    ]);
+
+    res.status(201).json({
+      status: 'ok',
+      data: {
+        recipe: sanitizeRecipe(populatedRecipe || savedRecipe),
+        mealPlan: sanitizeMealPlan(populatedMealPlan || savedMealPlan),
+      },
     });
   } catch (error) {
     next(error);

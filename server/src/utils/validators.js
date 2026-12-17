@@ -3,6 +3,8 @@ import AppError from './AppError.js';
 import { normalizeInviteCode } from './inviteCode.js';
 import { RECIPE_CATEGORIES } from '../models/Recipe.js';
 import { MEAL_TYPES } from '../models/MealPlan.js';
+import { PANTRY_CATEGORIES } from './ingredients.js';
+import { GROCERY_STATUSES } from '../models/GroceryItem.js';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -389,12 +391,7 @@ export const getDefaultWeekStart = () => {
   );
 };
 
-export const validateCreateMealPlanInput = (body = {}) => {
-  const recipeId = requireNonEmptyString(body.recipeId, 'Recipe ID');
-  if (!mongoose.Types.ObjectId.isValid(recipeId)) {
-    throw new AppError('Invalid recipe ID.', 400);
-  }
-
+const validateMealPlanSlotFields = (body = {}) => {
   const date = parseIsoDateOnly(body.date, 'Meal date');
   const mealType = requireNonEmptyString(body.mealType, 'Meal type').toLowerCase();
   if (!MEAL_TYPES.includes(mealType)) {
@@ -421,7 +418,31 @@ export const validateCreateMealPlanInput = (body = {}) => {
     }
   }
 
-  return { recipeId, date, mealType, servings, notes };
+  return { date, mealType, servings, notes };
+};
+
+export const validateCreateMealPlanInput = (body = {}) => {
+  const recipeId = requireNonEmptyString(body.recipeId, 'Recipe ID');
+  if (!mongoose.Types.ObjectId.isValid(recipeId)) {
+    throw new AppError('Invalid recipe ID.', 400);
+  }
+
+  return {
+    recipeId,
+    ...validateMealPlanSlotFields(body),
+  };
+};
+
+export const validateSaveRecipeMealPlanInput = (body = {}) => {
+  if (!body || typeof body !== 'object' || !body.recipe || typeof body.recipe !== 'object') {
+    throw new AppError('Recipe data is required.', 400);
+  }
+
+  const recipe = validateCreateRecipeInput(body.recipe);
+  return {
+    recipe,
+    ...validateMealPlanSlotFields(body),
+  };
 };
 
 export const validateUpdateMealPlanInput = (body = {}) => {
@@ -471,6 +492,144 @@ export const validateUpdateMealPlanInput = (body = {}) => {
 
   if (Object.keys(updates).length === 0) {
     throw new AppError('At least one meal plan field must be provided to update.', 400);
+  }
+
+  return updates;
+};
+
+export const validateCreatePantryItemInput = (body = {}) => {
+  const name = requireNonEmptyString(body.name, 'Ingredient name');
+  if (name.length > 100) {
+    throw new AppError('Ingredient name must be at most 100 characters.', 400);
+  }
+
+  const quantity = parseNumberField(body.quantity, 'Quantity', {
+    min: 0,
+    max: 1000000,
+  });
+
+  let unit = '';
+  if (body.unit !== undefined && body.unit !== null) {
+    if (typeof body.unit !== 'string') {
+      throw new AppError('Unit must be a string.', 400);
+    }
+    unit = body.unit.trim();
+    if (unit.length > 40) {
+      throw new AppError('Unit must be at most 40 characters.', 400);
+    }
+  }
+
+  let category = 'other';
+  if (body.category !== undefined && body.category !== null && String(body.category).trim() !== '') {
+    if (typeof body.category !== 'string') {
+      throw new AppError('Category must be a string.', 400);
+    }
+    category = body.category.trim().toLowerCase();
+    if (!PANTRY_CATEGORIES.includes(category)) {
+      throw new AppError(`Category must be one of: ${PANTRY_CATEGORIES.join(', ')}.`, 400);
+    }
+  }
+
+  const merge = Boolean(body.merge);
+
+  return { name, quantity, unit, category, merge };
+};
+
+export const validateUpdatePantryItemInput = (body = {}) => {
+  const updates = {};
+
+  if (body.name !== undefined) {
+    const name = requireNonEmptyString(body.name, 'Ingredient name');
+    if (name.length > 100) {
+      throw new AppError('Ingredient name must be at most 100 characters.', 400);
+    }
+    updates.name = name;
+  }
+
+  if (body.quantity !== undefined) {
+    updates.quantity = parseNumberField(body.quantity, 'Quantity', {
+      min: 0,
+      max: 1000000,
+    });
+  }
+
+  if (body.unit !== undefined) {
+    if (body.unit === null) {
+      updates.unit = '';
+    } else if (typeof body.unit !== 'string') {
+      throw new AppError('Unit must be a string.', 400);
+    } else {
+      const unit = body.unit.trim();
+      if (unit.length > 40) {
+        throw new AppError('Unit must be at most 40 characters.', 400);
+      }
+      updates.unit = unit;
+    }
+  }
+
+  if (body.category !== undefined) {
+    const category = requireNonEmptyString(body.category, 'Category').toLowerCase();
+    if (!PANTRY_CATEGORIES.includes(category)) {
+      throw new AppError(`Category must be one of: ${PANTRY_CATEGORIES.join(', ')}.`, 400);
+    }
+    updates.category = category;
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw new AppError('At least one pantry item field must be provided to update.', 400);
+  }
+
+  return updates;
+};
+
+export const validateGenerateGroceryListInput = (body = {}) => {
+  let mealPlanIds;
+  if (body.mealPlanIds !== undefined && body.mealPlanIds !== null) {
+    if (!Array.isArray(body.mealPlanIds)) {
+      throw new AppError('mealPlanIds must be an array of meal plan IDs.', 400);
+    }
+    mealPlanIds = body.mealPlanIds.map((id) => {
+      const trimmed = String(id || '').trim();
+      if (!mongoose.Types.ObjectId.isValid(trimmed)) {
+        throw new AppError('mealPlanIds contains an invalid meal plan ID.', 400);
+      }
+      return trimmed;
+    });
+  }
+
+  let weekStart;
+  if (body.weekStart !== undefined && body.weekStart !== null && body.weekStart !== '') {
+    weekStart = parseIsoDateOnly(body.weekStart, 'weekStart');
+  }
+
+  return { mealPlanIds, weekStart };
+};
+
+export const validateUpdateGroceryItemInput = (body = {}) => {
+  const updates = {};
+
+  if (body.status !== undefined) {
+    const status = requireNonEmptyString(body.status, 'Status').toLowerCase();
+    if (!GROCERY_STATUSES.includes(status)) {
+      throw new AppError(`Status must be one of: ${GROCERY_STATUSES.join(', ')}.`, 400);
+    }
+    updates.status = status;
+  }
+
+  if (body.assignedTo !== undefined) {
+    if (body.assignedTo === null || body.assignedTo === '') {
+      updates.assignedTo = null;
+    } else {
+      const memberId = String(body.assignedTo).trim();
+      if (!mongoose.Types.ObjectId.isValid(memberId)) {
+        throw new AppError('Invalid assigned member ID.', 400);
+      }
+      updates.assignedTo = memberId;
+    }
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw new AppError('Provide status or assignedTo to update.', 400);
   }
 
   return updates;

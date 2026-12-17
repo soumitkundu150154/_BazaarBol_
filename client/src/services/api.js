@@ -195,3 +195,97 @@ export const generateAiMealPlan = async (input) => {
   });
   return payload.data;
 };
+
+export const saveGeneratedMealToHousehold = async (
+  householdId,
+  { recipe, date, mealType, servings, notes }
+) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/meal-plans/save-recipe`,
+    {
+      method: 'POST',
+      body: { recipe, date, mealType, servings, notes },
+    }
+  );
+  return payload.data;
+};
+
+export const fetchPantryItems = async (
+  householdId,
+  { search = '', category = '' } = {}
+) => {
+  const params = new URLSearchParams();
+  if (search.trim()) params.set('search', search.trim());
+  if (category.trim()) params.set('category', category.trim());
+  const query = params.toString() ? `?${params.toString()}` : '';
+  const payload = await apiRequest(`/households/${householdId}/pantry${query}`);
+  return payload.data.items;
+};
+
+export const createPantryItem = async (householdId, itemData) => {
+  const payload = await apiRequest(`/households/${householdId}/pantry`, {
+    method: 'POST',
+    body: itemData,
+  });
+  return payload.data;
+};
+
+export const updatePantryItem = async (householdId, itemId, updates) => {
+  const payload = await apiRequest(`/households/${householdId}/pantry/${itemId}`, {
+    method: 'PATCH',
+    body: updates,
+  });
+  return payload.data.item;
+};
+
+export const deletePantryItem = async (householdId, itemId) => {
+  return apiRequest(`/households/${householdId}/pantry/${itemId}`, {
+    method: 'DELETE',
+  });
+};
+
+export const fetchGroceryList = async (householdId) => {
+  const payload = await apiRequest(`/households/${householdId}/grocery-list`);
+  return payload.data;
+};
+
+export const generateGroceryList = async (
+  householdId,
+  { mealPlanIds, weekStart } = {}
+) => {
+  const body = {};
+  if (Array.isArray(mealPlanIds)) body.mealPlanIds = mealPlanIds;
+  if (weekStart) body.weekStart = weekStart;
+  const payload = await apiRequest(
+    `/households/${householdId}/grocery-list/generate`,
+    {
+      method: 'POST',
+      body,
+    }
+  );
+  return payload.data;
+};
+
+export const updateGroceryItem = async (householdId, itemId, updates) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/grocery-list/${itemId}`,
+    {
+      method: 'PATCH',
+      body: updates,
+    }
+  );
+  return payload.data.item;
+};
+
+export const deleteGroceryItem = async (householdId, itemId) => {
+  return apiRequest(`/households/${householdId}/grocery-list/${itemId}`, {
+    method: 'DELETE',
+  });
+};
+
+export const clearGroceryList = async (householdId, status = '') => {
+  const query = status ? `?status=${encodeURIComponent(status)}` : '';
+  return apiRequest(`/households/${householdId}/grocery-list${query}`, {
+    method: 'DELETE',
+  });
+};

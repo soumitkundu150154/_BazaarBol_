@@ -3,24 +3,15 @@ import { Link } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import RecipeForm from '../components/RecipeForm';
 import {
-  createMealPlan,
   createRecipe,
   fetchMyHouseholds,
   generateAiMealPlan,
+  saveGeneratedMealToHousehold,
 } from '../services/api';
 import { MEAL_TYPES, MEAL_TYPE_LABELS } from '../utils/mealUtils';
 
 export default function AiMealPlannerPage() {
   const [prompt, setPrompt] = useState('');
-  const [showStructured, setShowStructured] = useState(true);
-  const [structured, setStructured] = useState({
-    dishName: '',
-    peopleCount: 2,
-    budget: '',
-    mealType: '',
-    availableIngredients: '',
-    preferences: '',
-  });
 
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState('');
@@ -66,14 +57,8 @@ export default function AiMealPlannerPage() {
     };
   }, []);
 
-  const buildRequestPayload = (overrideDishName) => ({
-    prompt: prompt.trim(),
-    dishName: overrideDishName ?? structured.dishName.trim(),
-    peopleCount: Number(structured.peopleCount) || 2,
-    budget: structured.budget.trim(),
-    mealType: structured.mealType || undefined,
-    availableIngredients: structured.availableIngredients,
-    preferences: structured.preferences,
+  const buildRequestPayload = (overridePrompt) => ({
+    prompt: (overridePrompt ?? prompt).trim(),
   });
 
   const runGeneration = async (payload) => {
@@ -115,8 +100,8 @@ export default function AiMealPlannerPage() {
   const handleSubmit = async (event) => {
     event.preventDefault();
     const payload = buildRequestPayload();
-    if (!payload.prompt && !payload.dishName) {
-      setError('Please describe your meal request or enter a dish name.');
+    if (!payload.prompt) {
+      setError('Please describe what you would like to cook.');
       return;
     }
     await runGeneration(payload);
@@ -128,8 +113,12 @@ export default function AiMealPlannerPage() {
   };
 
   const handleTryAlternative = async (altTitle) => {
-    setStructured((prev) => ({ ...prev, dishName: altTitle }));
-    await runGeneration(buildRequestPayload(altTitle));
+    const servingsCount = draftPlan?.recipe?.servings;
+    const nextPrompt = servingsCount
+      ? `${altTitle} for ${servingsCount} people`
+      : altTitle;
+    setPrompt(nextPrompt);
+    await runGeneration(buildRequestPayload(nextPrompt));
   };
 
   const handleApplyRecipeEdits = async (editedRecipe) => {
@@ -193,14 +182,16 @@ export default function AiMealPlannerPage() {
     });
 
     try {
-      const createdRecipe = await createRecipe(draftPlan.recipe);
-      await createMealPlan(saveForm.householdId, {
-        recipeId: createdRecipe.id,
-        date: saveForm.date,
-        mealType: saveForm.mealType,
-        servings: draftPlan.recipe.servings,
-        notes: draftPlan.notes,
-      });
+      const { recipe: createdRecipe } = await saveGeneratedMealToHousehold(
+        saveForm.householdId,
+        {
+          recipe: draftPlan.recipe,
+          date: saveForm.date,
+          mealType: saveForm.mealType,
+          servings: draftPlan.recipe.servings,
+          notes: draftPlan.notes,
+        }
+      );
 
       setSaveState({
         saving: false,
@@ -267,147 +258,14 @@ export default function AiMealPlannerPage() {
                 maxLength={1000}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="e.g., Spicy comforting lentil and spinach dinner for 4 people using garlic, onions, and rice on a modest budget"
+                placeholder="e.g., Chicken biriyani for 6 people, or spicy lentil dinner for 4 under 500 BDT using spinach and garlic"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-500 focus:outline-none"
               />
+              <p className="mt-1.5 text-xs text-slate-500">
+                Dish name, number of people, budget, ingredients, and dietary
+                preferences are automatically detected from your text.
+              </p>
             </div>
-
-            <div className="flex items-center justify-between border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                onClick={() => setShowStructured((prev) => !prev)}
-                className="text-xs font-medium text-slate-700 underline hover:text-slate-900 cursor-pointer"
-              >
-                {showStructured
-                  ? 'Hide optional structured fields'
-                  : 'Show optional structured fields'}
-              </button>
-              <span className="text-xs text-slate-500">
-                Optional constraints refine quantities &amp; suggestions
-              </span>
-            </div>
-
-            {showStructured && (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Dish Name <span className="text-slate-400">(optional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={120}
-                    value={structured.dishName}
-                    onChange={(e) =>
-                      setStructured((prev) => ({
-                        ...prev,
-                        dishName: e.target.value,
-                      }))
-                    }
-                    placeholder="e.g., Vegetable Khichuri"
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    People Count
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={structured.peopleCount}
-                    onChange={(e) =>
-                      setStructured((prev) => ({
-                        ...prev,
-                        peopleCount: e.target.value,
-                      }))
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Budget Guidance <span className="text-slate-400">(optional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={60}
-                    value={structured.budget}
-                    onChange={(e) =>
-                      setStructured((prev) => ({
-                        ...prev,
-                        budget: e.target.value,
-                      }))
-                    }
-                    placeholder="e.g., 500 BDT or $15"
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Meal Slot <span className="text-slate-400">(optional)</span>
-                  </label>
-                  <select
-                    value={structured.mealType}
-                    onChange={(e) =>
-                      setStructured((prev) => ({
-                        ...prev,
-                        mealType: e.target.value,
-                      }))
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                  >
-                    <option value="">Auto-detect</option>
-                    {MEAL_TYPES.map((type) => (
-                      <option key={type} value={type}>
-                        {MEAL_TYPE_LABELS[type]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Available Ingredients{' '}
-                    <span className="text-slate-400">(comma-separated)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={structured.availableIngredients}
-                    onChange={(e) =>
-                      setStructured((prev) => ({
-                        ...prev,
-                        availableIngredients: e.target.value,
-                      }))
-                    }
-                    placeholder="rice, lentils, spinach, garlic"
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Preferences{' '}
-                    <span className="text-slate-400">(comma-separated)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={structured.preferences}
-                    onChange={(e) =>
-                      setStructured((prev) => ({
-                        ...prev,
-                        preferences: e.target.value,
-                      }))
-                    }
-                    placeholder="vegetarian, high-protein, quick"
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-            )}
 
             <div className="flex items-center justify-end">
               <button

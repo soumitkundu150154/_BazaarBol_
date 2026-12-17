@@ -13,6 +13,7 @@ import User from '../src/models/User.js';
 import Household from '../src/models/Household.js';
 import Recipe from '../src/models/Recipe.js';
 import MealPlan from '../src/models/MealPlan.js';
+import GroceryItem from '../src/models/GroceryItem.js';
 import { scaleIngredients } from '../src/utils/scaling.js';
 
 const makeChainableQuery = (resolver) => {
@@ -403,6 +404,7 @@ describe('Milestone 2: Meal Planning and Recipe Management', () => {
       );
       return { deletedCount: before - mealPlansStore.length };
     });
+    t.mock.method(GroceryItem, 'find', () => makeChainableQuery(() => []));
   });
 
   afterEach((t) => {

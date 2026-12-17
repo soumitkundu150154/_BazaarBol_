@@ -10,6 +10,18 @@ export const RECIPE_CATEGORIES = [
 
 export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snacks'];
 
+export const PANTRY_CATEGORIES = [
+  'produce',
+  'dairy',
+  'grains',
+  'spices',
+  'protein',
+  'pantry',
+  'beverages',
+  'frozen',
+  'other',
+];
+
 export const MEAL_TYPE_LABELS = {
   breakfast: 'Breakfast',
   lunch: 'Lunch',

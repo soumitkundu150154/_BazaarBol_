@@ -25,16 +25,19 @@ export const buildMealPlanPrompts = (input) => {
     '  "notes": "string (practical cooking or prep tips)"',
     '}',
     'IMPORTANT RULES:',
-    '- Scale all ingredient quantities accurately for the requested peopleCount.',
+    '- Automatically extract the dish name, people/servings count, meal category, budget constraints, available ingredients, and dietary preferences from the user natural language request whenever separate fields are omitted.',
+    '- Set recipe.servings to the exact people count requested or mentioned in the text (default to 2-4 only if no count is mentioned), and scale all ingredient quantities accurately for those servings.',
     '- Do NOT include price calculations, estimated costs, or currency totals in the JSON.',
-    '- If budget guidance is provided, prioritize affordable, accessible ingredients and budget-friendly alternatives without inventing prices.',
+    '- If budget guidance is mentioned, prioritize affordable, accessible ingredients and budget-friendly alternatives without inventing prices.',
     '- Suggest 1 to 3 practical alternative dishes or ingredient swaps in "alternatives".',
   ].join('\n');
 
   const lines = [
     input.prompt ? `Natural language request: ${input.prompt}` : null,
     input.dishName ? `Requested dish: ${input.dishName}` : null,
-    `People count (target servings): ${input.peopleCount}`,
+    input.peopleCount
+      ? `People count (target servings): ${input.peopleCount}`
+      : 'People count (target servings): infer from the natural language request (or use a practical default of 2-4 if not mentioned).',
     input.mealType ? `Preferred meal slot/category: ${input.mealType}` : null,
     input.budget ? `Budget guidance (do not compute prices): ${input.budget}` : null,
     input.availableIngredients.length > 0

@@ -29,4 +29,14 @@ export const getAiConfig = () => ({
   geminiModel: (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim(),
 });
 
+export const getAiRateLimitConfig = () => {
+  const windowMs = Number(process.env.AI_RATE_LIMIT_WINDOW_MS);
+  const maxRequests = Number(process.env.AI_RATE_LIMIT_MAX_REQUESTS);
+
+  return {
+    windowMs: Number.isFinite(windowMs) && windowMs >= 1000 ? windowMs : 60000,
+    maxRequests: Number.isFinite(maxRequests) && maxRequests >= 1 ? Math.floor(maxRequests) : 10,
+  };
+};
+
 export default env;
