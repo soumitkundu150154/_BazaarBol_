@@ -1,8 +1,14 @@
 import mongoose from 'mongoose';
 import Recipe, { RECIPE_CATEGORIES } from '../models/Recipe.js';
 import MealPlan from '../models/MealPlan.js';
+import Household from '../models/Household.js';
+import IngredientPrice from '../models/IngredientPrice.js';
 import AppError from '../utils/AppError.js';
 import { calculateScaleFactor, scaleIngredients } from '../utils/scaling.js';
+import {
+  calculateRecipeCost,
+  groupPricesByNormalizedName,
+} from '../utils/pricing.js';
 import { cleanupDeletedMealPlansFromGroceries } from './groceryController.js';
 import {
   validateCreateRecipeInput,
@@ -152,10 +158,41 @@ export const getRecipeById = async (req, res, next) => {
       throw new AppError('Recipe not found.', 404);
     }
 
+    const sanitized = sanitizeRecipe(recipe, requestedServings);
+
+    if (typeof req.query.householdId === 'string' && req.query.householdId.trim()) {
+      const householdId = req.query.householdId.trim();
+      if (!mongoose.Types.ObjectId.isValid(householdId)) {
+        throw new AppError('Invalid household ID.', 400);
+      }
+
+      const household = await Household.findById(householdId);
+      if (!household) {
+        throw new AppError('Household not found.', 404);
+      }
+
+      const isMember = household.members.some((entry) => {
+        const memberId = entry.user?._id ? entry.user._id : entry.user;
+        return String(memberId) === String(req.user._id);
+      });
+      if (!isMember) {
+        throw new AppError('Access denied: you are not a member of this household.', 403);
+      }
+
+      const priceEntries = await IngredientPrice.find({ household: household._id });
+      const priceMap = groupPricesByNormalizedName(priceEntries);
+      sanitized.pricing = calculateRecipeCost({
+        ingredients: recipe.ingredients,
+        baseServings: recipe.servings,
+        targetServings: requestedServings ?? recipe.servings,
+        priceMap,
+      });
+    }
+
     res.status(200).json({
       status: 'ok',
       data: {
-        recipe: sanitizeRecipe(recipe, requestedServings),
+        recipe: sanitized,
       },
     });
   } catch (error) {

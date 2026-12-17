@@ -2,19 +2,29 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import {
+  createIngredientPrice,
   createPantryItem,
+  deleteIngredientPrice,
   deletePantryItem,
   fetchHouseholdDetails,
+  fetchIngredientPrices,
   fetchPantryItems,
+  updateIngredientPrice,
   updatePantryItem,
 } from '../services/api';
-import { PANTRY_CATEGORIES } from '../utils/mealUtils';
+import {
+  formatCurrency,
+  PANTRY_CATEGORIES,
+  SUPPORTED_CURRENCIES,
+} from '../utils/mealUtils';
 
 export default function PantryPage() {
   const { householdId } = useParams();
 
+  const [activeTab, setActiveTab] = useState('pantry');
   const [household, setHousehold] = useState(null);
   const [items, setItems] = useState([]);
+  const [prices, setPrices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -39,32 +49,56 @@ export default function PantryPage() {
     unit: '',
     category: 'other',
   });
+
+  // Ingredient Prices state
+  const [priceForm, setPriceForm] = useState({
+    name: '',
+    priceAmount: '',
+    basisQuantity: '1',
+    basisUnit: 'kg',
+    currency: 'INR',
+    source: 'user-entered',
+  });
+  const [priceFormError, setPriceFormError] = useState('');
+  const [savingPrice, setSavingPrice] = useState(false);
+  const [editingPriceId, setEditingPriceId] = useState('');
+  const [editPriceForm, setEditPriceForm] = useState({
+    name: '',
+    priceAmount: '',
+    basisQuantity: '',
+    basisUnit: '',
+    currency: 'INR',
+    source: 'user-entered',
+  });
+
   const [actionError, setActionError] = useState('');
   const [busyId, setBusyId] = useState('');
 
-  const loadPantry = useCallback(async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [hhData, pantryList] = await Promise.all([
+      const [hhData, pantryList, priceList] = await Promise.all([
         fetchHouseholdDetails(householdId),
         fetchPantryItems(householdId, {
           search: appliedSearch,
           category: categoryFilter,
         }),
+        fetchIngredientPrices(householdId, { search: appliedSearch }),
       ]);
       setHousehold(hhData);
       setItems(pantryList);
+      setPrices(priceList);
       setError('');
     } catch (err) {
-      setError(err.message || 'Unable to load household pantry.');
+      setError(err.message || 'Unable to load household pantry and prices.');
     } finally {
       setLoading(false);
     }
   }, [householdId, appliedSearch, categoryFilter]);
 
   useEffect(() => {
-    loadPantry();
-  }, [loadPantry]);
+    loadData();
+  }, [loadData]);
 
   const handleSearchSubmit = (event) => {
     event.preventDefault();
@@ -91,7 +125,7 @@ export default function PantryPage() {
         category: addForm.category,
         merge: false,
       });
-      await loadPantry();
+      await loadData();
     } catch (err) {
       setAddError(err.message || 'Unable to add pantry item.');
     } finally {
@@ -162,6 +196,84 @@ export default function PantryPage() {
     }
   };
 
+  const handleCreatePrice = async (event) => {
+    event.preventDefault();
+    setPriceFormError('');
+    setSavingPrice(true);
+    try {
+      await createIngredientPrice(householdId, {
+        name: priceForm.name.trim(),
+        priceAmount: Number(priceForm.priceAmount),
+        basisQuantity: Number(priceForm.basisQuantity),
+        basisUnit: priceForm.basisUnit.trim(),
+        currency: priceForm.currency,
+        source: priceForm.source.trim() || 'user-entered',
+      });
+      setPriceForm({
+        name: '',
+        priceAmount: '',
+        basisQuantity: '1',
+        basisUnit: 'kg',
+        currency: priceForm.currency,
+        source: priceForm.source,
+      });
+      await loadData();
+    } catch (err) {
+      setPriceFormError(err.message || 'Unable to add ingredient price.');
+    } finally {
+      setSavingPrice(false);
+    }
+  };
+
+  const startPriceEdit = (entry) => {
+    setEditingPriceId(entry.id);
+    setEditPriceForm({
+      name: entry.name,
+      priceAmount: String(entry.priceAmount),
+      basisQuantity: String(entry.basisQuantity),
+      basisUnit: entry.basisUnit || '',
+      currency: entry.currency || 'INR',
+      source: entry.source || 'user-entered',
+    });
+    setActionError('');
+  };
+
+  const handleSavePriceEdit = async (priceId) => {
+    setBusyId(priceId);
+    setActionError('');
+    try {
+      const updated = await updateIngredientPrice(householdId, priceId, {
+        name: editPriceForm.name.trim(),
+        priceAmount: Number(editPriceForm.priceAmount),
+        basisQuantity: Number(editPriceForm.basisQuantity),
+        basisUnit: editPriceForm.basisUnit.trim(),
+        currency: editPriceForm.currency,
+        source: editPriceForm.source.trim() || 'user-entered',
+      });
+      setPrices((prev) =>
+        prev.map((entry) => (entry.id === updated.id ? updated : entry))
+      );
+      setEditingPriceId('');
+    } catch (err) {
+      setActionError(err.message || 'Unable to update ingredient price.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleDeletePrice = async (priceId) => {
+    setBusyId(priceId);
+    setActionError('');
+    try {
+      await deleteIngredientPrice(householdId, priceId);
+      setPrices((prev) => prev.filter((entry) => entry.id !== priceId));
+    } catch (err) {
+      setActionError(err.message || 'Unable to delete ingredient price.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50">
       <Navbar />
@@ -176,10 +288,10 @@ export default function PantryPage() {
               &larr; Back to {household?.name || 'Household'}
             </Link>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
-              Household Pantry
+              Household Pantry &amp; Ingredient Prices
             </h1>
             <p className="mt-1 text-sm text-slate-600">
-              Track available ingredients so BazaarBol can calculate only what is missing.
+              Maintain available ingredients and household-entered unit prices for accurate cost estimates.
             </p>
           </div>
 
@@ -199,119 +311,294 @@ export default function PantryPage() {
           </div>
         </div>
 
-        <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">
-            Add Pantry Ingredient
-          </h2>
-
-          {addError && (
-            <div
-              role="alert"
-              className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700"
-            >
-              {addError}
-            </div>
-          )}
-
-          <form
-            onSubmit={handleAddSubmit}
-            className="mt-4 grid gap-3 sm:grid-cols-12"
+        <div className="flex gap-2 border-b border-slate-200 pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('pantry')}
+            className={`rounded-lg px-4 py-2 text-sm font-medium cursor-pointer ${
+              activeTab === 'pantry'
+                ? 'bg-slate-900 text-white'
+                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
           >
-            <div className="sm:col-span-4">
-              <label className="block text-xs font-medium text-slate-700">
-                Ingredient Name
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={100}
-                value={addForm.name}
-                onChange={(e) =>
-                  setAddForm((prev) => ({ ...prev, name: e.target.value }))
-                }
-                placeholder="e.g., Basmati rice"
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
+            Pantry Inventory ({items.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('prices')}
+            className={`rounded-lg px-4 py-2 text-sm font-medium cursor-pointer ${
+              activeTab === 'prices'
+                ? 'bg-slate-900 text-white'
+                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Ingredient Prices ({prices.length})
+          </button>
+        </div>
 
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700">
-                Quantity
-              </label>
-              <input
-                type="number"
-                step="any"
-                min={0}
-                required
-                value={addForm.quantity}
-                onChange={(e) =>
-                  setAddForm((prev) => ({ ...prev, quantity: e.target.value }))
-                }
-                placeholder="2"
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
+        {activeTab === 'pantry' && (
+          <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+            <h2 className="text-lg font-semibold text-slate-900">
+              Add Pantry Ingredient
+            </h2>
 
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700">
-                Unit
-              </label>
-              <input
-                type="text"
-                maxLength={40}
-                value={addForm.unit}
-                onChange={(e) =>
-                  setAddForm((prev) => ({ ...prev, unit: e.target.value }))
-                }
-                placeholder="kg, g, ml, pcs"
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700">
-                Category
-              </label>
-              <select
-                value={addForm.category}
-                onChange={(e) =>
-                  setAddForm((prev) => ({ ...prev, category: e.target.value }))
-                }
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm capitalize"
+            {addError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700"
               >
-                {PANTRY_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
+                {addError}
+              </div>
+            )}
 
-            <div className="sm:col-span-2 flex items-end">
-              <button
-                type="submit"
-                disabled={adding}
-                className="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
-              >
-                {adding ? 'Adding...' : 'Add Item'}
-              </button>
-            </div>
-
-            <div className="sm:col-span-12">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+            <form
+              onSubmit={handleAddSubmit}
+              className="mt-4 grid gap-3 sm:grid-cols-12"
+            >
+              <div className="sm:col-span-4">
+                <label className="block text-xs font-medium text-slate-700">
+                  Ingredient Name
+                </label>
                 <input
-                  type="checkbox"
-                  checked={addForm.merge}
+                  type="text"
+                  required
+                  maxLength={100}
+                  value={addForm.name}
                   onChange={(e) =>
-                    setAddForm((prev) => ({ ...prev, merge: e.target.checked }))
+                    setAddForm((prev) => ({ ...prev, name: e.target.value }))
                   }
-                  className="rounded border-slate-300"
+                  placeholder="e.g., Basmati rice"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
-                Merge quantity if ingredient already exists with a compatible unit
-              </label>
-            </div>
-          </form>
-        </section>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  Quantity
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min={0}
+                  required
+                  value={addForm.quantity}
+                  onChange={(e) =>
+                    setAddForm((prev) => ({ ...prev, quantity: e.target.value }))
+                  }
+                  placeholder="2"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  Unit
+                </label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={addForm.unit}
+                  onChange={(e) =>
+                    setAddForm((prev) => ({ ...prev, unit: e.target.value }))
+                  }
+                  placeholder="kg, g, ml, pcs"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  Category
+                </label>
+                <select
+                  value={addForm.category}
+                  onChange={(e) =>
+                    setAddForm((prev) => ({ ...prev, category: e.target.value }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm capitalize"
+                >
+                  {PANTRY_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-2 flex items-end">
+                <button
+                  type="submit"
+                  disabled={adding}
+                  className="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {adding ? 'Adding...' : 'Add Item'}
+                </button>
+              </div>
+
+              <div className="sm:col-span-12">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={addForm.merge}
+                    onChange={(e) =>
+                      setAddForm((prev) => ({ ...prev, merge: e.target.checked }))
+                    }
+                    className="rounded border-slate-300"
+                  />
+                  Merge quantity if ingredient already exists with a compatible unit
+                </label>
+              </div>
+            </form>
+          </section>
+        )}
+
+        {activeTab === 'prices' && (
+          <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+            <h2 className="text-lg font-semibold text-slate-900">
+              Add Ingredient Price
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Enter household-known prices (e.g., ₹60 per 1 kg). Prices are never invented automatically.
+            </p>
+
+            {priceFormError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700"
+              >
+                {priceFormError}
+              </div>
+            )}
+
+            <form
+              onSubmit={handleCreatePrice}
+              className="mt-4 grid gap-3 sm:grid-cols-12"
+            >
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-medium text-slate-700">
+                  Ingredient Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={100}
+                  value={priceForm.name}
+                  onChange={(e) =>
+                    setPriceForm((prev) => ({ ...prev, name: e.target.value }))
+                  }
+                  placeholder="e.g., Chicken"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  Price
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min={0}
+                  required
+                  value={priceForm.priceAmount}
+                  onChange={(e) =>
+                    setPriceForm((prev) => ({
+                      ...prev,
+                      priceAmount: e.target.value,
+                    }))
+                  }
+                  placeholder="240"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-1">
+                <label className="block text-xs font-medium text-slate-700">
+                  Cur
+                </label>
+                <select
+                  value={priceForm.currency}
+                  onChange={(e) =>
+                    setPriceForm((prev) => ({ ...prev, currency: e.target.value }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm"
+                >
+                  {SUPPORTED_CURRENCIES.map((cur) => (
+                    <option key={cur} value={cur}>
+                      {cur}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  Basis Qty
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min={0.001}
+                  required
+                  value={priceForm.basisQuantity}
+                  onChange={(e) =>
+                    setPriceForm((prev) => ({
+                      ...prev,
+                      basisQuantity: e.target.value,
+                    }))
+                  }
+                  placeholder="1"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  Basis Unit
+                </label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={priceForm.basisUnit}
+                  onChange={(e) =>
+                    setPriceForm((prev) => ({
+                      ...prev,
+                      basisUnit: e.target.value,
+                    }))
+                  }
+                  placeholder="kg, 500g, l, pcs"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  Source
+                </label>
+                <input
+                  type="text"
+                  maxLength={100}
+                  value={priceForm.source}
+                  onChange={(e) =>
+                    setPriceForm((prev) => ({ ...prev, source: e.target.value }))
+                  }
+                  placeholder="local shop"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-12 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingPrice}
+                  className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {savingPrice ? 'Saving Price...' : 'Save Ingredient Price'}
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
 
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-4">
           <form onSubmit={handleSearchSubmit} className="flex flex-col gap-3 sm:flex-row">
@@ -319,7 +606,11 @@ export default function PantryPage() {
               type="search"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search pantry ingredients..."
+              placeholder={
+                activeTab === 'pantry'
+                  ? 'Search pantry ingredients...'
+                  : 'Search ingredient prices...'
+              }
               className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
             <button
@@ -343,33 +634,35 @@ export default function PantryPage() {
             )}
           </form>
 
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setCategoryFilter('')}
-              className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
-                categoryFilter === ''
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              All Categories
-            </button>
-            {PANTRY_CATEGORIES.map((cat) => (
+          {activeTab === 'pantry' && (
+            <div className="flex flex-wrap gap-2">
               <button
-                key={cat}
                 type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={`rounded-full px-3 py-1 text-xs font-medium capitalize cursor-pointer ${
-                  categoryFilter === cat
+                onClick={() => setCategoryFilter('')}
+                className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
+                  categoryFilter === ''
                     ? 'bg-slate-900 text-white'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                {cat}
+                All Categories
               </button>
-            ))}
-          </div>
+              {PANTRY_CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat)}
+                  className={`rounded-full px-3 py-1 text-xs font-medium capitalize cursor-pointer ${
+                    categoryFilter === cat
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
 
         {actionError && (
@@ -383,7 +676,7 @@ export default function PantryPage() {
 
         {loading && (
           <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 shadow-sm">
-            Loading pantry inventory...
+            Loading household data...
           </div>
         )}
 
@@ -396,156 +689,304 @@ export default function PantryPage() {
           </div>
         )}
 
-        {!loading && !error && items.length === 0 && (
-          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm">
-            <p className="text-sm font-medium text-slate-800">
-              No pantry items found.
-            </p>
-            <p className="mt-1 text-sm text-slate-500">
-              {appliedSearch || categoryFilter
-                ? 'Try clearing your search or category filter.'
-                : 'Add available ingredients above so meal-plan matching can subtract what you already have.'}
-            </p>
-          </div>
-        )}
-
-        {!loading && !error && items.length > 0 && (
-          <section className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
-            <ul className="divide-y divide-slate-200">
-              {items.map((item) => {
-                const isEditing = editingId === item.id;
-                return (
-                  <li key={item.id} className="p-4 sm:px-6">
-                    {isEditing ? (
-                      <div className="grid gap-3 sm:grid-cols-12 items-center">
-                        <input
-                          type="text"
-                          value={editForm.name}
-                          onChange={(e) =>
-                            setEditForm((prev) => ({ ...prev, name: e.target.value }))
-                          }
-                          className="sm:col-span-4 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                        />
-                        <input
-                          type="number"
-                          step="any"
-                          min={0}
-                          value={editForm.quantity}
-                          onChange={(e) =>
-                            setEditForm((prev) => ({
-                              ...prev,
-                              quantity: e.target.value,
-                            }))
-                          }
-                          className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                        />
-                        <input
-                          type="text"
-                          value={editForm.unit}
-                          onChange={(e) =>
-                            setEditForm((prev) => ({ ...prev, unit: e.target.value }))
-                          }
-                          placeholder="unit"
-                          className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                        />
-                        <select
-                          value={editForm.category}
-                          onChange={(e) =>
-                            setEditForm((prev) => ({
-                              ...prev,
-                              category: e.target.value,
-                            }))
-                          }
-                          className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm capitalize"
-                        >
-                          {PANTRY_CATEGORIES.map((cat) => (
-                            <option key={cat} value={cat}>
-                              {cat}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="sm:col-span-2 flex justify-end gap-2">
-                          <button
-                            type="button"
-                            disabled={busyId === item.id}
-                            onClick={() => handleSaveEdit(item.id)}
-                            className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
+        {!loading && !error && activeTab === 'pantry' && (
+          items.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+              <p className="text-sm font-medium text-slate-800">
+                No pantry items found.
+              </p>
+              <p className="mt-1 text-sm text-slate-500">
+                {appliedSearch || categoryFilter
+                  ? 'Try clearing your search or category filter.'
+                  : 'Add available ingredients above so meal-plan matching can subtract what you already have.'}
+              </p>
+            </div>
+          ) : (
+            <section className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+              <ul className="divide-y divide-slate-200">
+                {items.map((item) => {
+                  const isEditing = editingId === item.id;
+                  return (
+                    <li key={item.id} className="p-4 sm:px-6">
+                      {isEditing ? (
+                        <div className="grid gap-3 sm:grid-cols-12 items-center">
+                          <input
+                            type="text"
+                            value={editForm.name}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({ ...prev, name: e.target.value }))
+                            }
+                            className="sm:col-span-4 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                          />
+                          <input
+                            type="number"
+                            step="any"
+                            min={0}
+                            value={editForm.quantity}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                quantity: e.target.value,
+                              }))
+                            }
+                            className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                          />
+                          <input
+                            type="text"
+                            value={editForm.unit}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({ ...prev, unit: e.target.value }))
+                            }
+                            placeholder="unit"
+                            className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                          />
+                          <select
+                            value={editForm.category}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                category: e.target.value,
+                              }))
+                            }
+                            className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm capitalize"
                           >
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingId('')}
-                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <p className="font-semibold text-slate-900">
-                              {item.name}
-                            </p>
-                            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium capitalize text-slate-700">
-                              {item.category}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 text-xs text-slate-500">
-                            Normalized: <span className="font-mono">{item.normalizedName}</span>
-                          </p>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-3">
-                          <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1">
-                            <button
-                              type="button"
-                              disabled={busyId === item.id || item.quantity <= 0}
-                              onClick={() => handleQuickQuantity(item, -1)}
-                              aria-label={`Decrease ${item.name}`}
-                              className="h-6 w-6 rounded border border-slate-300 bg-white text-xs font-bold hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                            >
-                              -
-                            </button>
-                            <span className="min-w-[64px] text-center font-mono text-sm font-semibold text-slate-800">
-                              {item.quantity} {item.unit}
-                            </span>
+                            {PANTRY_CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                          <div className="sm:col-span-2 flex justify-end gap-2">
                             <button
                               type="button"
                               disabled={busyId === item.id}
-                              onClick={() => handleQuickQuantity(item, 1)}
-                              aria-label={`Increase ${item.name}`}
-                              className="h-6 w-6 rounded border border-slate-300 bg-white text-xs font-bold hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                              onClick={() => handleSaveEdit(item.id)}
+                              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
                             >
-                              +
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingId('')}
+                              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
+                            >
+                              Cancel
                             </button>
                           </div>
-
-                          <button
-                            type="button"
-                            onClick={() => startEdit(item)}
-                            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === item.id}
-                            onClick={() => handleDelete(item.id)}
-                            className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
-                          >
-                            Delete
-                          </button>
                         </div>
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
+                      ) : (
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <p className="font-semibold text-slate-900">
+                                {item.name}
+                              </p>
+                              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium capitalize text-slate-700">
+                                {item.category}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                              Normalized: <span className="font-mono">{item.normalizedName}</span>
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3">
+                            <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1">
+                              <button
+                                type="button"
+                                disabled={busyId === item.id || item.quantity <= 0}
+                                onClick={() => handleQuickQuantity(item, -1)}
+                                aria-label={`Decrease ${item.name}`}
+                                className="h-6 w-6 rounded border border-slate-300 bg-white text-xs font-bold hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                              >
+                                -
+                              </button>
+                              <span className="min-w-[64px] text-center font-mono text-sm font-semibold text-slate-800">
+                                {item.quantity} {item.unit}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={busyId === item.id}
+                                onClick={() => handleQuickQuantity(item, 1)}
+                                aria-label={`Increase ${item.name}`}
+                                className="h-6 w-6 rounded border border-slate-300 bg-white text-xs font-bold hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                              >
+                                +
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => startEdit(item)}
+                              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === item.id}
+                              onClick={() => handleDelete(item.id)}
+                              className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )
+        )}
+
+        {!loading && !error && activeTab === 'prices' && (
+          prices.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+              <p className="text-sm font-medium text-slate-800">
+                No ingredient prices stored yet.
+              </p>
+              <p className="mt-1 text-sm text-slate-500">
+                Add prices above to enable deterministic recipe and grocery cost calculations.
+              </p>
+            </div>
+          ) : (
+            <section className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+              <ul className="divide-y divide-slate-200">
+                {prices.map((entry) => {
+                  const isEditing = editingPriceId === entry.id;
+                  return (
+                    <li key={entry.id} className="p-4 sm:px-6">
+                      {isEditing ? (
+                        <div className="grid gap-2 sm:grid-cols-12 items-center">
+                          <input
+                            type="text"
+                            value={editPriceForm.name}
+                            onChange={(e) =>
+                              setEditPriceForm((p) => ({ ...p, name: e.target.value }))
+                            }
+                            className="sm:col-span-3 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                          />
+                          <input
+                            type="number"
+                            step="any"
+                            min={0}
+                            value={editPriceForm.priceAmount}
+                            onChange={(e) =>
+                              setEditPriceForm((p) => ({
+                                ...p,
+                                priceAmount: e.target.value,
+                              }))
+                            }
+                            className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                          />
+                          <select
+                            value={editPriceForm.currency}
+                            onChange={(e) =>
+                              setEditPriceForm((p) => ({
+                                ...p,
+                                currency: e.target.value,
+                              }))
+                            }
+                            className="sm:col-span-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
+                          >
+                            {SUPPORTED_CURRENCIES.map((cur) => (
+                              <option key={cur} value={cur}>
+                                {cur}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="number"
+                            step="any"
+                            min={0.001}
+                            value={editPriceForm.basisQuantity}
+                            onChange={(e) =>
+                              setEditPriceForm((p) => ({
+                                ...p,
+                                basisQuantity: e.target.value,
+                              }))
+                            }
+                            className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                          />
+                          <input
+                            type="text"
+                            value={editPriceForm.basisUnit}
+                            onChange={(e) =>
+                              setEditPriceForm((p) => ({
+                                ...p,
+                                basisUnit: e.target.value,
+                              }))
+                            }
+                            className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                          />
+                          <div className="sm:col-span-2 flex justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={busyId === entry.id}
+                              onClick={() => handleSavePriceEdit(entry.id)}
+                              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingPriceId('')}
+                              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-semibold text-slate-900">
+                                {entry.name}
+                              </p>
+                              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                                {entry.source}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                              Normalized: <span className="font-mono">{entry.normalizedName}</span>
+                              {entry.updatedAt && (
+                                <> &middot; Updated {new Date(entry.updatedAt).toLocaleDateString()}</>
+                              )}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-3">
+                            <span className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-sm font-semibold text-slate-900">
+                              {formatCurrency(entry.priceAmount, entry.currency)} / {entry.basisQuantity}{' '}
+                              {entry.basisUnit || 'unit'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => startPriceEdit(entry)}
+                              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === entry.id}
+                              onClick={() => handleDeletePrice(entry.id)}
+                              className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )
         )}
       </main>
     </div>

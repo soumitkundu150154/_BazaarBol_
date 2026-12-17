@@ -5,6 +5,10 @@ import { RECIPE_CATEGORIES } from '../models/Recipe.js';
 import { MEAL_TYPES } from '../models/MealPlan.js';
 import { PANTRY_CATEGORIES } from './ingredients.js';
 import { GROCERY_STATUSES } from '../models/GroceryItem.js';
+import { SUPPORTED_CURRENCIES } from '../models/IngredientPrice.js';
+import { BUDGET_PERIOD_TYPES } from '../models/HouseholdBudget.js';
+import { SPLIT_METHODS } from '../models/Expense.js';
+import { COOKING_SESSION_STATUSES } from '../models/CookingSession.js';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -630,6 +634,496 @@ export const validateUpdateGroceryItemInput = (body = {}) => {
 
   if (Object.keys(updates).length === 0) {
     throw new AppError('Provide status or assignedTo to update.', 400);
+  }
+
+  return updates;
+};
+
+const parseCurrencyField = (value, defaultCurrency = 'INR') => {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return defaultCurrency;
+  }
+  if (typeof value !== 'string') {
+    throw new AppError('Currency must be a string.', 400);
+  }
+  const currency = value.trim().toUpperCase();
+  if (!SUPPORTED_CURRENCIES.includes(currency)) {
+    throw new AppError(
+      `Currency must be one of: ${SUPPORTED_CURRENCIES.join(', ')}.`,
+      400
+    );
+  }
+  return currency;
+};
+
+export const validateCreateIngredientPriceInput = (body = {}) => {
+  const name = requireNonEmptyString(body.name, 'Ingredient name');
+  if (name.length > 100) {
+    throw new AppError('Ingredient name must be at most 100 characters.', 400);
+  }
+
+  const priceAmount = parseNumberField(body.priceAmount, 'Price amount', {
+    min: 0,
+    max: 10000000,
+  });
+
+  const basisQuantity = parseNumberField(body.basisQuantity, 'Basis quantity', {
+    min: 0.001,
+    max: 100000,
+  });
+
+  let basisUnit = '';
+  if (body.basisUnit !== undefined && body.basisUnit !== null) {
+    if (typeof body.basisUnit !== 'string') {
+      throw new AppError('Basis unit must be a string.', 400);
+    }
+    basisUnit = body.basisUnit.trim();
+    if (basisUnit.length > 40) {
+      throw new AppError('Basis unit must be at most 40 characters.', 400);
+    }
+  }
+
+  const currency = parseCurrencyField(body.currency, 'INR');
+
+  let source = 'user-entered';
+  if (body.source !== undefined && body.source !== null && String(body.source).trim() !== '') {
+    if (typeof body.source !== 'string') {
+      throw new AppError('Price source must be a string.', 400);
+    }
+    source = body.source.trim();
+    if (source.length > 100) {
+      throw new AppError('Price source must be at most 100 characters.', 400);
+    }
+  }
+
+  return { name, priceAmount, basisQuantity, basisUnit, currency, source };
+};
+
+export const validateUpdateIngredientPriceInput = (body = {}) => {
+  const updates = {};
+
+  if (body.name !== undefined) {
+    const name = requireNonEmptyString(body.name, 'Ingredient name');
+    if (name.length > 100) {
+      throw new AppError('Ingredient name must be at most 100 characters.', 400);
+    }
+    updates.name = name;
+  }
+
+  if (body.priceAmount !== undefined) {
+    updates.priceAmount = parseNumberField(body.priceAmount, 'Price amount', {
+      min: 0,
+      max: 10000000,
+    });
+  }
+
+  if (body.basisQuantity !== undefined) {
+    updates.basisQuantity = parseNumberField(body.basisQuantity, 'Basis quantity', {
+      min: 0.001,
+      max: 100000,
+    });
+  }
+
+  if (body.basisUnit !== undefined) {
+    if (body.basisUnit === null) {
+      updates.basisUnit = '';
+    } else if (typeof body.basisUnit !== 'string') {
+      throw new AppError('Basis unit must be a string.', 400);
+    } else {
+      const basisUnit = body.basisUnit.trim();
+      if (basisUnit.length > 40) {
+        throw new AppError('Basis unit must be at most 40 characters.', 400);
+      }
+      updates.basisUnit = basisUnit;
+    }
+  }
+
+  if (body.currency !== undefined) {
+    updates.currency = parseCurrencyField(body.currency, 'INR');
+  }
+
+  if (body.source !== undefined) {
+    if (body.source === null) {
+      updates.source = 'user-entered';
+    } else if (typeof body.source !== 'string') {
+      throw new AppError('Price source must be a string.', 400);
+    } else {
+      const source = body.source.trim() || 'user-entered';
+      if (source.length > 100) {
+        throw new AppError('Price source must be at most 100 characters.', 400);
+      }
+      updates.source = source;
+    }
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw new AppError('At least one ingredient price field must be provided to update.', 400);
+  }
+
+  return updates;
+};
+
+export const validateUpsertBudgetInput = (body = {}) => {
+  const periodType = requireNonEmptyString(body.periodType, 'Budget period type').toLowerCase();
+  if (!BUDGET_PERIOD_TYPES.includes(periodType)) {
+    throw new AppError(
+      `Budget period type must be one of: ${BUDGET_PERIOD_TYPES.join(', ')}.`,
+      400
+    );
+  }
+
+  const amount = parseNumberField(body.amount, 'Budget amount', {
+    min: 0,
+    max: 100000000,
+  });
+
+  const currency = parseCurrencyField(body.currency, 'INR');
+
+  return { periodType, amount, currency };
+};
+
+const parseObjectIdField = (value, fieldName) => {
+  const id = requireNonEmptyString(value, fieldName);
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError(`Invalid ${fieldName}.`, 400);
+  }
+  return id;
+};
+
+const parseLinkedGroceryItemsField = (rawIds) => {
+  if (rawIds === undefined || rawIds === null) return [];
+  if (!Array.isArray(rawIds)) {
+    throw new AppError('linkedGroceryItems must be an array of grocery item IDs.', 400);
+  }
+  if (rawIds.length > 100) {
+    throw new AppError('linkedGroceryItems cannot exceed 100 items.', 400);
+  }
+  const unique = [];
+  const seen = new Set();
+  for (const raw of rawIds) {
+    const id = parseObjectIdField(String(raw ?? ''), 'linked grocery item ID');
+    if (!seen.has(id)) {
+      seen.add(id);
+      unique.push(id);
+    }
+  }
+  return unique;
+};
+
+const parseSplitsPayload = (body = {}) => {
+  const splitMethod = requireNonEmptyString(
+    body.splitMethod || 'equal',
+    'Split method'
+  ).toLowerCase();
+
+  if (!SPLIT_METHODS.includes(splitMethod)) {
+    throw new AppError(`Split method must be one of: ${SPLIT_METHODS.join(', ')}.`, 400);
+  }
+
+  let participantIds = [];
+  let customSplits = [];
+
+  if (splitMethod === 'equal') {
+    const rawParticipants = body.participantIds ?? body.participants;
+    if (!Array.isArray(rawParticipants) || rawParticipants.length === 0) {
+      throw new AppError('At least one participant is required for equal split.', 400);
+    }
+    if (rawParticipants.length > 100) {
+      throw new AppError('Too many split participants.', 400);
+    }
+    participantIds = rawParticipants.map((item) => {
+      const candidate =
+        typeof item === 'object' && item !== null ? item.userId || item.user || item.id : item;
+      return parseObjectIdField(String(candidate ?? ''), 'participant user ID');
+    });
+  } else {
+    const rawSplits = body.splits;
+    if (!Array.isArray(rawSplits) || rawSplits.length === 0) {
+      throw new AppError('Custom split requires an array of splits.', 400);
+    }
+    if (rawSplits.length > 100) {
+      throw new AppError('Too many custom split entries.', 400);
+    }
+    customSplits = rawSplits.map((entry, idx) => {
+      if (!entry || typeof entry !== 'object') {
+        throw new AppError(`Split entry #${idx + 1} must be an object.`, 400);
+      }
+      const userId = parseObjectIdField(
+        String(entry.userId ?? entry.user ?? ''),
+        `split entry #${idx + 1} user ID`
+      );
+      const shareAmount = parseNumberField(
+        entry.shareAmount,
+        `Split entry #${idx + 1} share amount`,
+        { min: 0, max: 100000000 }
+      );
+      return { userId, shareAmount };
+    });
+  }
+
+  return { splitMethod, participantIds, customSplits };
+};
+
+export const validateCreateExpenseInput = (body = {}) => {
+  const description = requireNonEmptyString(body.description, 'Expense description');
+  if (description.length > 200) {
+    throw new AppError('Expense description must be at most 200 characters.', 400);
+  }
+
+  const totalAmount = parseNumberField(body.totalAmount, 'Total amount', {
+    min: 0.01,
+    max: 100000000,
+  });
+
+  const currency = parseCurrencyField(body.currency, 'INR');
+  const paidBy = parseObjectIdField(String(body.paidBy ?? ''), 'paidBy user ID');
+
+  const expenseDate =
+    body.expenseDate !== undefined && body.expenseDate !== null && String(body.expenseDate).trim() !== ''
+      ? parseIsoDateOnly(body.expenseDate, 'Expense date')
+      : new Date();
+
+  const linkedGroceryItems = parseLinkedGroceryItemsField(body.linkedGroceryItems);
+  const { splitMethod, participantIds, customSplits } = parseSplitsPayload(body);
+
+  return {
+    description,
+    totalAmount,
+    currency,
+    paidBy,
+    expenseDate,
+    linkedGroceryItems,
+    splitMethod,
+    participantIds,
+    customSplits,
+  };
+};
+
+export const validateUpdateExpenseInput = (body = {}) => {
+  const updates = {};
+
+  if (body.description !== undefined) {
+    const description = requireNonEmptyString(body.description, 'Expense description');
+    if (description.length > 200) {
+      throw new AppError('Expense description must be at most 200 characters.', 400);
+    }
+    updates.description = description;
+  }
+
+  if (body.totalAmount !== undefined) {
+    updates.totalAmount = parseNumberField(body.totalAmount, 'Total amount', {
+      min: 0.01,
+      max: 100000000,
+    });
+  }
+
+  if (body.currency !== undefined) {
+    updates.currency = parseCurrencyField(body.currency, 'INR');
+  }
+
+  if (body.paidBy !== undefined) {
+    updates.paidBy = parseObjectIdField(String(body.paidBy ?? ''), 'paidBy user ID');
+  }
+
+  if (body.expenseDate !== undefined) {
+    updates.expenseDate = parseIsoDateOnly(body.expenseDate, 'Expense date');
+  }
+
+  if (body.linkedGroceryItems !== undefined) {
+    updates.linkedGroceryItems = parseLinkedGroceryItemsField(body.linkedGroceryItems);
+  }
+
+  if (
+    body.splitMethod !== undefined ||
+    body.participantIds !== undefined ||
+    body.participants !== undefined ||
+    body.splits !== undefined
+  ) {
+    updates.splitInput = parseSplitsPayload({
+      splitMethod: body.splitMethod,
+      participantIds: body.participantIds,
+      participants: body.participants,
+      splits: body.splits,
+    });
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw new AppError('At least one expense field must be provided to update.', 400);
+  }
+
+  return updates;
+};
+
+export const validateCreateSettlementInput = (body = {}) => {
+  const payer = parseObjectIdField(String(body.payer ?? ''), 'payer user ID');
+  const receiver = parseObjectIdField(String(body.receiver ?? ''), 'receiver user ID');
+
+  if (payer === receiver) {
+    throw new AppError('Settlement payer and receiver must be different household members.', 400);
+  }
+
+  const amount = parseNumberField(body.amount, 'Settlement amount', {
+    min: 0.01,
+    max: 100000000,
+  });
+
+  const currency = parseCurrencyField(body.currency, 'INR');
+
+  const settlementDate =
+    body.settlementDate !== undefined &&
+    body.settlementDate !== null &&
+    String(body.settlementDate).trim() !== ''
+      ? parseIsoDateOnly(body.settlementDate, 'Settlement date')
+      : new Date();
+
+  let note = '';
+  if (body.note !== undefined && body.note !== null) {
+    if (typeof body.note !== 'string') {
+      throw new AppError('Settlement note must be a string.', 400);
+    }
+    note = body.note.trim();
+    if (note.length > 300) {
+      throw new AppError('Settlement note must be at most 300 characters.', 400);
+    }
+  }
+
+  let idempotencyKey = null;
+  if (
+    body.idempotencyKey !== undefined &&
+    body.idempotencyKey !== null &&
+    String(body.idempotencyKey).trim() !== ''
+  ) {
+    if (typeof body.idempotencyKey !== 'string') {
+      throw new AppError('Idempotency key must be a string.', 400);
+    }
+    idempotencyKey = body.idempotencyKey.trim();
+    if (idempotencyKey.length > 120) {
+      throw new AppError('Idempotency key must be at most 120 characters.', 400);
+    }
+  }
+
+  return {
+    payer,
+    receiver,
+    amount,
+    currency,
+    settlementDate,
+    note,
+    idempotencyKey,
+  };
+};
+
+export const validateReverseSettlementInput = (body = {}) => {
+  let reversalReason = '';
+  if (body.reason !== undefined && body.reason !== null) {
+    if (typeof body.reason !== 'string') {
+      throw new AppError('Reversal reason must be a string.', 400);
+    }
+    reversalReason = body.reason.trim();
+    if (reversalReason.length > 300) {
+      throw new AppError('Reversal reason must be at most 300 characters.', 400);
+    }
+  }
+  return { reversalReason };
+};
+
+export const validateStartCookingSessionInput = (body = {}) => {
+  const recipeId = parseObjectIdField(String(body.recipeId ?? ''), 'recipe ID');
+
+  let mealPlanId = null;
+  if (
+    body.mealPlanId !== undefined &&
+    body.mealPlanId !== null &&
+    String(body.mealPlanId).trim() !== ''
+  ) {
+    mealPlanId = parseObjectIdField(String(body.mealPlanId), 'meal plan ID');
+  }
+
+  let servings;
+  if (body.servings !== undefined && body.servings !== null && body.servings !== '') {
+    servings = parseNumberField(body.servings, 'Servings', {
+      min: 1,
+      max: 100,
+      integer: true,
+    });
+  }
+
+  const restart = Boolean(body.restart);
+
+  return { recipeId, mealPlanId, servings, restart };
+};
+
+export const validateUpdateCookingSessionInput = (body = {}) => {
+  const updates = {};
+
+  if (body.restart !== undefined) {
+    updates.restart = Boolean(body.restart);
+  }
+
+  if (body.servings !== undefined && body.servings !== null && body.servings !== '') {
+    updates.servings = parseNumberField(body.servings, 'Servings', {
+      min: 1,
+      max: 100,
+      integer: true,
+    });
+  }
+
+  if (body.currentStepIndex !== undefined) {
+    updates.currentStepIndex = parseNumberField(
+      body.currentStepIndex,
+      'Current step index',
+      {
+        min: 0,
+        max: 500,
+        integer: true,
+      }
+    );
+  }
+
+  if (body.completedSteps !== undefined) {
+    if (!Array.isArray(body.completedSteps)) {
+      throw new AppError('completedSteps must be an array of step indices.', 400);
+    }
+    const unique = new Set();
+    for (const rawIdx of body.completedSteps) {
+      const idx = parseNumberField(rawIdx, 'Step index', {
+        min: 0,
+        max: 500,
+        integer: true,
+      });
+      unique.add(idx);
+    }
+    updates.completedSteps = [...unique].sort((a, b) => a - b);
+  }
+
+  if (body.toggleStepIndex !== undefined) {
+    updates.toggleStepIndex = parseNumberField(
+      body.toggleStepIndex,
+      'Toggle step index',
+      {
+        min: 0,
+        max: 500,
+        integer: true,
+      }
+    );
+  }
+
+  if (body.status !== undefined) {
+    const status = requireNonEmptyString(body.status, 'Session status').toLowerCase();
+    if (!COOKING_SESSION_STATUSES.includes(status)) {
+      throw new AppError(
+        `Session status must be one of: ${COOKING_SESSION_STATUSES.join(', ')}.`,
+        400
+      );
+    }
+    updates.status = status;
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw new AppError(
+      'At least one cooking session field must be provided to update.',
+      400
+    );
   }
 
   return updates;

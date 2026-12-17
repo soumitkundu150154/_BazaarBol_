@@ -2,6 +2,8 @@ import mongoose from 'mongoose';
 import GroceryItem from '../models/GroceryItem.js';
 import MealPlan from '../models/MealPlan.js';
 import PantryItem from '../models/PantryItem.js';
+import IngredientPrice from '../models/IngredientPrice.js';
+import HouseholdBudget from '../models/HouseholdBudget.js';
 import AppError from '../utils/AppError.js';
 import {
   buildMissingGroceryItems,
@@ -9,6 +11,11 @@ import {
   groupPantryByName,
   normalizeUnit,
 } from '../utils/ingredients.js';
+import {
+  calculateBudgetSummary,
+  calculateGroceryListCost,
+  groupPricesByNormalizedName,
+} from '../utils/pricing.js';
 import { formatDateOnly } from '../utils/validators.js';
 import {
   validateGenerateGroceryListInput,
@@ -27,7 +34,7 @@ const sanitizeUserRef = (user) => {
   return { id: String(user) };
 };
 
-export const sanitizeGroceryItem = (item) => ({
+export const sanitizeGroceryItem = (item, pricing = null) => ({
   id: String(item._id || item.id),
   householdId: String(item.household?._id ? item.household._id : item.household),
   name: item.name,
@@ -53,14 +60,37 @@ export const sanitizeGroceryItem = (item) => ({
     : [],
   status: item.status || 'pending',
   assignedTo: sanitizeUserRef(item.assignedTo),
+  ...(pricing ? { pricing } : {}),
   createdAt: item.createdAt,
   updatedAt: item.updatedAt,
 });
 
-const formatListPayload = (householdId, rawItems, extra = {}) => {
-  const items = rawItems.map(sanitizeGroceryItem);
+export const buildHouseholdGroceryPayload = async (
+  householdId,
+  rawItems,
+  extra = {}
+) => {
+  const [priceEntries, budgets] = await Promise.all([
+    IngredientPrice.find({ household: householdId }),
+    HouseholdBudget.find({ household: householdId }).sort({ periodType: 1 }),
+  ]);
+
+  const priceMap = groupPricesByNormalizedName(priceEntries);
+  const defaultCurrency = budgets[0]?.currency || 'INR';
+  const { pricedItems, costSummary } = calculateGroceryListCost({
+    items: rawItems,
+    priceMap,
+    defaultCurrency,
+  });
+
+  const items = pricedItems.map(({ item, pricing }) =>
+    sanitizeGroceryItem(item, pricing)
+  );
   const pendingItems = items.filter((item) => item.status === 'pending');
   const purchasedItems = items.filter((item) => item.status === 'purchased');
+  const budgetSummaries = budgets.map((budget) =>
+    calculateBudgetSummary({ budget, costSummary })
+  );
 
   return {
     householdId: String(householdId),
@@ -73,6 +103,8 @@ const formatListPayload = (householdId, rawItems, extra = {}) => {
       purchased: purchasedItems.length,
       manualReview: items.filter((item) => item.needsManualReview).length,
     },
+    costSummary,
+    budgetSummaries,
     ...extra,
   };
 };
@@ -83,9 +115,11 @@ export const getGroceryList = async (req, res, next) => {
       .populate('assignedTo', 'name email')
       .sort({ status: 1, name: 1 });
 
+    const payload = await buildHouseholdGroceryPayload(req.household._id, items);
+
     res.status(200).json({
       status: 'ok',
-      data: formatListPayload(req.household._id, items),
+      data: payload,
     });
   } catch (error) {
     next(error);
@@ -507,14 +541,20 @@ export const generateGroceryList = async (req, res, next) => {
       .populate('assignedTo', 'name email')
       .sort({ status: 1, name: 1 });
 
-    res.status(200).json({
-      status: 'ok',
-      data: formatListPayload(req.household._id, updatedItems, {
+    const payload = await buildHouseholdGroceryPayload(
+      req.household._id,
+      updatedItems,
+      {
         summary: {
           ...summary,
           selectedMealPlansCount: mealPlans.length,
         },
-      }),
+      }
+    );
+
+    res.status(200).json({
+      status: 'ok',
+      data: payload,
     });
   } catch (error) {
     next(error);

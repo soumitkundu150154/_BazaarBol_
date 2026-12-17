@@ -15,6 +15,8 @@ import Recipe from '../src/models/Recipe.js';
 import MealPlan from '../src/models/MealPlan.js';
 import PantryItem from '../src/models/PantryItem.js';
 import GroceryItem from '../src/models/GroceryItem.js';
+import IngredientPrice from '../src/models/IngredientPrice.js';
+import HouseholdBudget from '../src/models/HouseholdBudget.js';
 import {
   areUnitsCompatible,
   buildMissingGroceryItems,
@@ -501,6 +503,8 @@ describe('Milestone 4: Pantry & Grocery Management', () => {
       });
       return { deletedCount: before - groceryStore.length };
     });
+    t.mock.method(IngredientPrice, 'find', () => makeChainableQuery(() => []));
+    t.mock.method(HouseholdBudget, 'find', () => makeChainableQuery(() => []));
   });
 
   afterEach((t) => {

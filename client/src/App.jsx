@@ -11,6 +11,8 @@ import MealPlannerPage from './pages/MealPlannerPage';
 import AiMealPlannerPage from './pages/AiMealPlannerPage';
 import PantryPage from './pages/PantryPage';
 import GroceryListPage from './pages/GroceryListPage';
+import ExpensesPage from './pages/ExpensesPage';
+import CookingModePage from './pages/CookingModePage';
 
 function App() {
   return (
@@ -38,6 +40,14 @@ function App() {
             <Route
               path="/households/:householdId/grocery-list"
               element={<GroceryListPage />}
+            />
+            <Route
+              path="/households/:householdId/expenses"
+              element={<ExpensesPage />}
+            />
+            <Route
+              path="/households/:householdId/cook/:sessionId"
+              element={<CookingModePage />}
             />
             <Route path="/recipes" element={<RecipesPage />} />
             <Route path="/recipes/:recipeId" element={<RecipeDetailsPage />} />

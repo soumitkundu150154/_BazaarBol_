@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import {
   createMealPlan,
@@ -7,10 +7,12 @@ import {
   fetchHouseholdDetails,
   fetchRecipes,
   fetchWeeklyMealPlans,
+  startCookingSession,
   updateMealPlan,
 } from '../services/api';
 import {
   addDaysIsoDate,
+  formatCurrency,
   getMondayIsoDate,
   getWeekDays,
   MEAL_TYPES,
@@ -19,10 +21,12 @@ import {
 
 export default function MealPlannerPage() {
   const { householdId } = useParams();
+  const navigate = useNavigate();
 
   const [weekStart, setWeekStart] = useState(() => getMondayIsoDate());
   const [household, setHousehold] = useState(null);
   const [mealPlans, setMealPlans] = useState([]);
+  const [weeklyCostSummary, setWeeklyCostSummary] = useState(null);
   const [recipes, setRecipes] = useState([]);
 
   const [loading, setLoading] = useState(true);
@@ -52,6 +56,7 @@ export default function MealPlannerPage() {
       ]);
       setHousehold(hhData);
       setMealPlans(weeklyData.mealPlans);
+      setWeeklyCostSummary(weeklyData.weeklyCostSummary || null);
       setRecipes(recipeData.recipes);
       setError('');
     } catch (err) {
@@ -150,6 +155,23 @@ export default function MealPlannerPage() {
     }));
   };
 
+  const handleStartCookingMeal = async (meal) => {
+    if (!meal?.recipe?.id) return;
+    setBusyId(meal.id);
+    setError('');
+    try {
+      const result = await startCookingSession(householdId, {
+        recipeId: meal.recipe.id,
+        mealPlanId: meal.id,
+        servings: meal.servings,
+      });
+      navigate(`/households/${householdId}/cook/${result.session.id}`);
+    } catch (err) {
+      setError(err.message || 'Unable to start cooking mode for this meal.');
+      setBusyId('');
+    }
+  };
+
   const mealsByCell = useMemo(() => {
     const map = new Map();
     for (const meal of mealPlans) {
@@ -222,8 +244,27 @@ export default function MealPlannerPage() {
           </div>
         </div>
 
-        <div className="text-xs font-medium text-slate-500">
-          Week of {weekDays[0]?.label} &ndash; {weekDays[6]?.label}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
+          <span>
+            Week of {weekDays[0]?.label} &ndash; {weekDays[6]?.label}
+          </span>
+          {weeklyCostSummary && (
+            <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-700">
+              Est. Weekly Meal Cost:{' '}
+              <strong className="font-mono text-slate-900">
+                {formatCurrency(
+                  weeklyCostSummary.totalEstimatedCost,
+                  weeklyCostSummary.currency
+                )}
+              </strong>
+              {weeklyCostSummary.mealsWithMissingPrices > 0 && (
+                <span className="text-amber-700">
+                  {' '}
+                  ({weeklyCostSummary.mealsWithMissingPrices} with missing prices)
+                </span>
+              )}
+            </span>
+          )}
         </div>
 
         {loading && (
@@ -345,6 +386,22 @@ export default function MealPlannerPage() {
                                     </p>
                                   )}
 
+                                  {meal.pricing && (
+                                    <p className="text-[11px] font-mono text-slate-700">
+                                      Est.{' '}
+                                      {formatCurrency(
+                                        meal.pricing.totalEstimatedCost,
+                                        meal.pricing.currency
+                                      )}
+                                      {meal.pricing.missingPriceCount > 0 && (
+                                        <span className="font-sans text-amber-700">
+                                          {' '}
+                                          ({meal.pricing.missingPriceCount} unpriced)
+                                        </span>
+                                      )}
+                                    </p>
+                                  )}
+
                                   {meal.scaledIngredients?.length > 0 && (
                                     <div>
                                       <button
@@ -370,6 +427,17 @@ export default function MealPlannerPage() {
                                       )}
                                     </div>
                                   )}
+
+                                  <div className="pt-1">
+                                    <button
+                                      type="button"
+                                      disabled={busyId === meal.id}
+                                      onClick={() => handleStartCookingMeal(meal)}
+                                      className="w-full rounded bg-emerald-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                                    >
+                                      {busyId === meal.id ? 'Starting...' : 'Start Cooking'}
+                                    </button>
+                                  </div>
                                 </div>
                               );
                             })}

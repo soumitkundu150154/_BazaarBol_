@@ -1,8 +1,14 @@
 import mongoose from 'mongoose';
 import MealPlan from '../models/MealPlan.js';
 import Recipe from '../models/Recipe.js';
+import IngredientPrice from '../models/IngredientPrice.js';
 import AppError from '../utils/AppError.js';
 import { calculateScaleFactor, scaleIngredients } from '../utils/scaling.js';
+import {
+  calculateRecipeCost,
+  groupPricesByNormalizedName,
+  roundCurrency,
+} from '../utils/pricing.js';
 import { sanitizeRecipe } from './recipeController.js';
 import { cleanupDeletedMealPlansFromGroceries } from './groceryController.js';
 import {
@@ -28,7 +34,7 @@ const sanitizeUserRef = (user) => {
   return { id: String(user) };
 };
 
-export const sanitizeMealPlan = (entry) => {
+export const sanitizeMealPlan = (entry, pricing = null) => {
   const recipe = entry.recipe && typeof entry.recipe === 'object' && entry.recipe._id
     ? entry.recipe
     : null;
@@ -61,6 +67,7 @@ export const sanitizeMealPlan = (entry) => {
           image: recipe.image || '',
         }
       : { id: String(entry.recipe) },
+    ...(pricing ? { pricing } : {}),
     createdBy: sanitizeUserRef(entry.createdBy),
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
@@ -77,13 +84,51 @@ export const getWeeklyMealPlans = async (req, res, next) => {
       Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate() + 6, 23, 59, 59, 999)
     );
 
-    const mealPlans = await MealPlan.find({
-      household: req.household._id,
-      date: { $gte: start, $lte: end },
-    })
-      .populate('recipe')
-      .populate('createdBy', 'name email')
-      .sort({ date: 1, mealType: 1, createdAt: 1 });
+    const [mealPlans, priceEntries] = await Promise.all([
+      MealPlan.find({
+        household: req.household._id,
+        date: { $gte: start, $lte: end },
+      })
+        .populate('recipe')
+        .populate('createdBy', 'name email')
+        .sort({ date: 1, mealType: 1, createdAt: 1 }),
+      IngredientPrice.find({ household: req.household._id }),
+    ]);
+
+    const priceMap = groupPricesByNormalizedName(priceEntries);
+    let totalEstimatedCost = 0;
+    let missingPriceMealsCount = 0;
+    let primaryCurrency = priceEntries[0]?.currency || 'INR';
+
+    const sanitizedPlans = mealPlans.map((entry) => {
+      const recipe =
+        entry.recipe && typeof entry.recipe === 'object' && entry.recipe._id
+          ? entry.recipe
+          : null;
+      if (!recipe) {
+        return sanitizeMealPlan(entry);
+      }
+
+      const pricing = calculateRecipeCost({
+        ingredients: recipe.ingredients || [],
+        baseServings: recipe.servings || 1,
+        targetServings: entry.servings,
+        priceMap,
+        defaultCurrency: primaryCurrency,
+      });
+
+      totalEstimatedCost = roundCurrency(
+        totalEstimatedCost + (pricing.totalEstimatedCost || 0)
+      );
+      if (pricing.missingPriceCount > 0) {
+        missingPriceMealsCount += 1;
+      }
+      if (pricing.currency) {
+        primaryCurrency = pricing.currency;
+      }
+
+      return sanitizeMealPlan(entry, pricing);
+    });
 
     res.status(200).json({
       status: 'ok',
@@ -91,7 +136,13 @@ export const getWeeklyMealPlans = async (req, res, next) => {
         householdId: String(req.household._id),
         weekStart: formatDateOnly(start),
         weekEnd: formatDateOnly(end),
-        mealPlans: mealPlans.map(sanitizeMealPlan),
+        mealPlans: sanitizedPlans,
+        weeklyCostSummary: {
+          currency: primaryCurrency,
+          totalEstimatedCost,
+          mealsCount: sanitizedPlans.length,
+          mealsWithMissingPrices: missingPriceMealsCount,
+        },
       },
     });
   } catch (error) {

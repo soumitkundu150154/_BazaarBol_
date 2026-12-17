@@ -6,11 +6,14 @@ import { useAuth } from '../context/AuthContext';
 import {
   createMealPlan,
   deleteRecipe,
+  fetchCookingSessions,
   fetchMyHouseholds,
   fetchRecipeDetails,
+  startCookingSession,
   updateRecipe,
 } from '../services/api';
 import {
+  formatCurrency,
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
   scaleIngredientQuantity,
@@ -31,6 +34,10 @@ export default function RecipeDetailsPage() {
   const [deleting, setDeleting] = useState(false);
 
   const [households, setHouseholds] = useState([]);
+  const [selectedHouseholdId, setSelectedHouseholdId] = useState('');
+  const [activeCookingSession, setActiveCookingSession] = useState(null);
+  const [startingCook, setStartingCook] = useState(false);
+  const [cookError, setCookError] = useState('');
   const [planForm, setPlanForm] = useState({
     householdId: '',
     date: new Date().toISOString().slice(0, 10),
@@ -55,16 +62,21 @@ export default function RecipeDetailsPage() {
             ? initialServingsParam
             : undefined;
 
-        const [recipeData, householdList] = await Promise.all([
-          fetchRecipeDetails(recipeId, validServings),
-          fetchMyHouseholds().catch(() => []),
-        ]);
+        const householdList = await fetchMyHouseholds().catch(() => []);
+        const activeHhId =
+          selectedHouseholdId || householdList[0]?.id || '';
+        const recipeData = await fetchRecipeDetails(
+          recipeId,
+          validServings,
+          activeHhId
+        );
 
         if (isMounted) {
           setRecipe(recipeData);
           setServings(recipeData.requestedServings || recipeData.servings);
           setHouseholds(householdList);
           if (householdList.length > 0) {
+            setSelectedHouseholdId((prev) => prev || householdList[0].id);
             setPlanForm((prev) => ({
               ...prev,
               householdId: prev.householdId || householdList[0].id,
@@ -88,7 +100,55 @@ export default function RecipeDetailsPage() {
     return () => {
       isMounted = false;
     };
-  }, [recipeId, searchParams]);
+  }, [recipeId, searchParams, selectedHouseholdId]);
+
+  useEffect(() => {
+    if (!recipe?.id || !selectedHouseholdId) {
+      setActiveCookingSession(null);
+      return;
+    }
+    let isMounted = true;
+    fetchRecipeDetails(recipe.id, servings, selectedHouseholdId)
+      .then((updated) => {
+        if (isMounted) setRecipe(updated);
+      })
+      .catch(() => {});
+
+    fetchCookingSessions(selectedHouseholdId, {
+      status: 'active',
+      recipeId: recipe.id,
+    })
+      .then((sessions) => {
+        if (isMounted) setActiveCookingSession(sessions[0] || null);
+      })
+      .catch(() => {
+        if (isMounted) setActiveCookingSession(null);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [servings, selectedHouseholdId, recipe?.id]);
+
+  const handleStartCooking = async ({ restart = false } = {}) => {
+    if (!selectedHouseholdId || !recipe?.id) {
+      setCookError('Create or join a household first to start a saved cooking session.');
+      return;
+    }
+    setStartingCook(true);
+    setCookError('');
+    try {
+      const result = await startCookingSession(selectedHouseholdId, {
+        recipeId: recipe.id,
+        servings,
+        restart,
+      });
+      navigate(`/households/${selectedHouseholdId}/cook/${result.session.id}`);
+    } catch (err) {
+      setCookError(err.message || 'Unable to start cooking session.');
+      setStartingCook(false);
+    }
+  };
 
   const isCreator = Boolean(
     user && recipe?.createdBy?.id && String(user.id) === String(recipe.createdBy.id)
@@ -239,28 +299,61 @@ export default function RecipeDetailsPage() {
                         </p>
                       </div>
 
-                      {isCreator && (
-                        <div className="flex gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={startingCook}
+                          onClick={() => handleStartCooking({ restart: false })}
+                          className="rounded-lg bg-emerald-700 px-4 py-1.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          {startingCook
+                            ? 'Starting...'
+                            : activeCookingSession
+                              ? `Resume Cooking (Step ${activeCookingSession.currentStepIndex + 1}/${activeCookingSession.totalSteps})`
+                              : 'Start Cooking'}
+                        </button>
+                        {activeCookingSession && (
                           <button
                             type="button"
-                            onClick={() => setEditing(true)}
-                            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            disabled={startingCook}
+                            onClick={() => handleStartCooking({ restart: true })}
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                           >
-                            Edit
+                            Start Fresh
                           </button>
-                          <button
-                            type="button"
-                            disabled={deleting}
-                            onClick={handleDelete}
-                            className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
-                          >
-                            {deleting ? 'Deleting...' : 'Delete'}
-                          </button>
-                        </div>
-                      )}
+                        )}
+                        {isCreator && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setEditing(true)}
+                              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deleting}
+                              onClick={handleDelete}
+                              className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                            >
+                              {deleting ? 'Deleting...' : 'Delete'}
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-sm">
+                    {cookError && (
+                      <div
+                        role="alert"
+                        className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+                      >
+                        {cookError}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-sm sm:grid-cols-4">
                       <div>
                         <p className="text-xs text-slate-500">Prep Time</p>
                         <p className="font-semibold text-slate-900">
@@ -279,7 +372,55 @@ export default function RecipeDetailsPage() {
                           {recipe.servings}
                         </p>
                       </div>
+                      <div>
+                        <p className="text-xs text-slate-500">Est. Recipe Cost</p>
+                        <p className="font-mono font-semibold text-slate-900">
+                          {recipe.pricing
+                            ? formatCurrency(
+                                recipe.pricing.totalEstimatedCost,
+                                recipe.pricing.currency
+                              )
+                            : '—'}
+                        </p>
+                      </div>
                     </div>
+
+                    {households.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-600">Pricing Household:</span>
+                          <select
+                            value={selectedHouseholdId}
+                            onChange={(e) => setSelectedHouseholdId(e.target.value)}
+                            className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                          >
+                            {households.map((hh) => (
+                              <option key={hh.id} value={hh.id}>
+                                {hh.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        {recipe.pricing && (
+                          <span className="text-slate-600">
+                            {recipe.pricing.pricedCount} / {recipe.pricing.totalIngredientsCount}{' '}
+                            ingredients priced
+                            {recipe.pricing.missingPriceCount > 0 && (
+                              <>
+                                {' '}
+                                &middot;{' '}
+                                <Link
+                                  to={`/households/${selectedHouseholdId}/pantry`}
+                                  className="font-medium text-amber-700 underline"
+                                >
+                                  {recipe.pricing.missingPriceCount} missing prices
+                                </Link>
+                              </>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </section>
 
@@ -327,15 +468,34 @@ export default function RecipeDetailsPage() {
                           recipe.servings,
                           servings
                         );
+                        const pricedItem = recipe.pricing?.items?.[idx];
                         return (
                           <li
                             key={`${item.name}-${idx}`}
-                            className="flex items-center justify-between py-2"
+                            className="flex items-center justify-between gap-2 py-2"
                           >
                             <span className="text-slate-800">{item.name}</span>
-                            <span className="font-mono text-slate-600">
-                              {scaled} {item.unit}
-                            </span>
+                            <div className="flex items-center gap-3 text-right">
+                              <span className="font-mono text-slate-600">
+                                {scaled} {item.unit}
+                              </span>
+                              {recipe.pricing && (
+                                <span
+                                  className={`min-w-[72px] font-mono text-xs ${
+                                    pricedItem?.priceAvailable
+                                      ? 'font-semibold text-slate-800'
+                                      : 'text-amber-700'
+                                  }`}
+                                >
+                                  {pricedItem?.priceAvailable
+                                    ? formatCurrency(
+                                        pricedItem.estimatedCost,
+                                        pricedItem.currency
+                                      )
+                                    : 'No price'}
+                                </span>
+                              )}
+                            </div>
                           </li>
                         );
                       })}

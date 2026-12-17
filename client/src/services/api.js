@@ -129,8 +129,15 @@ export const fetchRecipes = async ({
   return payload.data;
 };
 
-export const fetchRecipeDetails = async (recipeId, servings) => {
-  const query = servings ? `?servings=${encodeURIComponent(servings)}` : '';
+export const fetchRecipeDetails = async (
+  recipeId,
+  servings,
+  householdId = ''
+) => {
+  const params = new URLSearchParams();
+  if (servings) params.set('servings', String(servings));
+  if (householdId) params.set('householdId', String(householdId));
+  const query = params.toString() ? `?${params.toString()}` : '';
   const payload = await apiRequest(`/recipes/${recipeId}${query}`);
   return payload.data.recipe;
 };
@@ -288,4 +295,215 @@ export const clearGroceryList = async (householdId, status = '') => {
   return apiRequest(`/households/${householdId}/grocery-list${query}`, {
     method: 'DELETE',
   });
+};
+
+export const fetchIngredientPrices = async (householdId, { search = '' } = {}) => {
+  const query = search.trim()
+    ? `?search=${encodeURIComponent(search.trim())}`
+    : '';
+  const payload = await apiRequest(`/households/${householdId}/prices${query}`);
+  return payload.data.prices;
+};
+
+export const createIngredientPrice = async (householdId, priceData) => {
+  const payload = await apiRequest(`/households/${householdId}/prices`, {
+    method: 'POST',
+    body: priceData,
+  });
+  return payload.data.price;
+};
+
+export const updateIngredientPrice = async (householdId, priceId, updates) => {
+  const payload = await apiRequest(`/households/${householdId}/prices/${priceId}`, {
+    method: 'PATCH',
+    body: updates,
+  });
+  return payload.data.price;
+};
+
+export const deleteIngredientPrice = async (householdId, priceId) => {
+  return apiRequest(`/households/${householdId}/prices/${priceId}`, {
+    method: 'DELETE',
+  });
+};
+
+export const fetchHouseholdBudgets = async (householdId) => {
+  const payload = await apiRequest(`/households/${householdId}/budgets`);
+  return payload.data;
+};
+
+export const upsertHouseholdBudget = async (householdId, budgetData) => {
+  const payload = await apiRequest(`/households/${householdId}/budgets`, {
+    method: 'PUT',
+    body: budgetData,
+  });
+  return payload.data;
+};
+
+export const deleteHouseholdBudget = async (householdId, periodType) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/budgets/${encodeURIComponent(periodType)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+  return payload.data;
+};
+
+export const suggestBudgetAlternatives = async (householdId, body) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/ai/budget-alternatives`,
+    {
+      method: 'POST',
+      body,
+    }
+  );
+  return payload.data;
+};
+
+export const applyBudgetAlternative = async (householdId, body) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/ai/budget-alternatives/apply`,
+    {
+      method: 'POST',
+      body,
+    }
+  );
+  return payload.data;
+};
+
+export const fetchHouseholdExpenses = async (
+  householdId,
+  { currency = '', paidBy = '' } = {}
+) => {
+  const params = new URLSearchParams();
+  if (currency) params.set('currency', currency);
+  if (paidBy) params.set('paidBy', paidBy);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  const payload = await apiRequest(`/households/${householdId}/expenses${qs}`);
+  return payload.data;
+};
+
+export const createHouseholdExpense = async (householdId, expenseData) => {
+  const payload = await apiRequest(`/households/${householdId}/expenses`, {
+    method: 'POST',
+    body: expenseData,
+  });
+  return payload.data;
+};
+
+export const updateHouseholdExpense = async (
+  householdId,
+  expenseId,
+  updates
+) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/expenses/${expenseId}`,
+    {
+      method: 'PATCH',
+      body: updates,
+    }
+  );
+  return payload.data;
+};
+
+export const deleteHouseholdExpense = async (householdId, expenseId) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/expenses/${expenseId}`,
+    {
+      method: 'DELETE',
+    }
+  );
+  return payload.data;
+};
+
+export const fetchHouseholdSettlements = async (householdId) => {
+  const payload = await apiRequest(`/households/${householdId}/settlements`);
+  return payload.data;
+};
+
+export const createHouseholdSettlement = async (
+  householdId,
+  settlementData
+) => {
+  const payload = await apiRequest(`/households/${householdId}/settlements`, {
+    method: 'POST',
+    body: settlementData,
+  });
+  return payload.data;
+};
+
+export const reverseHouseholdSettlement = async (
+  householdId,
+  settlementId,
+  reason = ''
+) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/settlements/${settlementId}/reverse`,
+    {
+      method: 'POST',
+      body: { reason },
+    }
+  );
+  return payload.data;
+};
+
+export const fetchHouseholdBalances = async (householdId) => {
+  const payload = await apiRequest(`/households/${householdId}/balances`);
+  return payload.data;
+};
+
+export const fetchCookingSessions = async (
+  householdId,
+  { status = '', recipeId = '' } = {}
+) => {
+  const params = new URLSearchParams();
+  if (status) params.set('status', status);
+  if (recipeId) params.set('recipeId', recipeId);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  const payload = await apiRequest(
+    `/households/${householdId}/cooking-sessions${qs}`
+  );
+  return payload.data.sessions;
+};
+
+export const startCookingSession = async (
+  householdId,
+  { recipeId, mealPlanId = null, servings, restart = false }
+) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/cooking-sessions`,
+    {
+      method: 'POST',
+      body: {
+        recipeId,
+        ...(mealPlanId ? { mealPlanId } : {}),
+        ...(servings !== undefined ? { servings } : {}),
+        restart,
+      },
+    }
+  );
+  return payload.data;
+};
+
+export const fetchCookingSessionById = async (householdId, sessionId) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/cooking-sessions/${sessionId}`
+  );
+  return payload.data.session;
+};
+
+export const updateCookingSession = async (
+  householdId,
+  sessionId,
+  updates
+) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/cooking-sessions/${sessionId}`,
+    {
+      method: 'PATCH',
+      body: updates,
+    }
+  );
+  return payload.data.session;
 };

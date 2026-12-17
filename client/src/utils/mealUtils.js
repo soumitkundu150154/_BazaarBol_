@@ -22,6 +22,25 @@ export const PANTRY_CATEGORIES = [
   'other',
 ];
 
+export const SUPPORTED_CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'BDT'];
+
+const CURRENCY_SYMBOLS = {
+  INR: '₹',
+  USD: '$',
+  EUR: '€',
+  GBP: '£',
+  BDT: '৳',
+};
+
+export const formatCurrency = (amount, currency = 'INR') => {
+  if (amount === null || amount === undefined || !Number.isFinite(Number(amount))) {
+    return '—';
+  }
+  const code = String(currency || 'INR').toUpperCase();
+  const symbol = CURRENCY_SYMBOLS[code] || `${code} `;
+  return `${symbol}${Number(amount).toFixed(2)}`;
+};
+
 export const MEAL_TYPE_LABELS = {
   breakfast: 'Breakfast',
   lunch: 'Lunch',
