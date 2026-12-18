@@ -10,6 +10,7 @@ process.env.NODE_ENV = 'test';
 
 import app from '../src/app.js';
 import User from '../src/models/User.js';
+import RegionalPrice from '../src/models/RegionalPrice.js';
 import { createGroqAdapter } from '../src/ai/adapters/groqAdapter.js';
 import { createGeminiAdapter } from '../src/ai/adapters/geminiAdapter.js';
 import { createMealPlanAiService } from '../src/ai/aiService.js';
@@ -91,6 +92,8 @@ describe('AI Smart Meal Planner (Groq & Gemini Adapters + Zod Validation)', () =
       usersStore.push(stored);
       return stored;
     });
+    t.mock.method(RegionalPrice, 'find', async () => []);
+    t.mock.method(RegionalPrice, 'countDocuments', async () => 0);
   });
 
   afterEach((t) => {

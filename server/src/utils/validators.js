@@ -1128,3 +1128,63 @@ export const validateUpdateCookingSessionInput = (body = {}) => {
 
   return updates;
 };
+
+export const validateUpdateHouseholdLocationInput = (body = {}) => {
+  const location = {};
+
+  if (body.country !== undefined) {
+    const country = requireNonEmptyString(String(body.country), 'Country');
+    if (country.length > 80) {
+      throw new AppError('Country must be at most 80 characters.', 400);
+    }
+    location.country = country;
+  } else {
+    location.country = 'India';
+  }
+
+  if (body.state !== undefined && body.state !== null) {
+    if (typeof body.state !== 'string') {
+      throw new AppError('State must be a string.', 400);
+    }
+    const state = body.state.trim();
+    if (state.length > 80) {
+      throw new AppError('State must be at most 80 characters.', 400);
+    }
+    location.state = state;
+  } else {
+    location.state = '';
+  }
+
+  if (body.city !== undefined && body.city !== null) {
+    if (typeof body.city !== 'string') {
+      throw new AppError('City must be a string.', 400);
+    }
+    const city = body.city.trim();
+    if (city.length > 80) {
+      throw new AppError('City must be at most 80 characters.', 400);
+    }
+    location.city = city;
+  } else {
+    location.city = '';
+  }
+
+  if (body.pincode !== undefined && body.pincode !== null) {
+    if (typeof body.pincode !== 'string' && typeof body.pincode !== 'number') {
+      throw new AppError('PIN code must be a string.', 400);
+    }
+    const pincode = String(body.pincode).trim();
+    if (pincode.length > 20) {
+      throw new AppError('PIN code must be at most 20 characters.', 400);
+    }
+    if (pincode && !/^[A-Za-z0-9\-\s]{3,20}$/.test(pincode)) {
+      throw new AppError('Please provide a valid postal/PIN code.', 400);
+    }
+    location.pincode = pincode;
+  } else {
+    location.pincode = '';
+  }
+
+  location.currency = parseCurrencyField(body.currency, 'INR');
+
+  return location;
+};

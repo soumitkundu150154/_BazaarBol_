@@ -2,8 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import RecipeForm from '../components/RecipeForm';
-import { createRecipe, fetchRecipes } from '../services/api';
-import { RECIPE_CATEGORIES } from '../utils/mealUtils';
+import {
+  createRecipe,
+  fetchMyHouseholds,
+  fetchRecipes,
+} from '../services/api';
+import { formatCurrency, RECIPE_CATEGORIES } from '../utils/mealUtils';
 
 export default function RecipesPage() {
   const [recipes, setRecipes] = useState([]);
@@ -24,8 +28,31 @@ export default function RecipesPage() {
   const [page, setPage] = useState(1);
 
   const [showCreateForm, setShowCreateForm] = useState(false);
+  const [households, setHouseholds] = useState([]);
+  const [selectedHouseholdId, setSelectedHouseholdId] = useState('');
+  const [householdsLoaded, setHouseholdsLoaded] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    fetchMyHouseholds()
+      .then((list) => {
+        if (!mounted) return;
+        setHouseholds(list || []);
+        if (list?.length > 0) {
+          setSelectedHouseholdId((prev) => prev || list[0].id);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mounted) setHouseholdsLoaded(true);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const loadRecipes = useCallback(async () => {
+    if (!householdsLoaded) return;
     setLoading(true);
     try {
       const data = await fetchRecipes({
@@ -34,6 +61,7 @@ export default function RecipesPage() {
         search: appliedSearch,
         category,
         dietaryTag,
+        householdId: selectedHouseholdId,
       });
       setRecipes(data.recipes);
       setPagination(data.pagination);
@@ -43,7 +71,7 @@ export default function RecipesPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, appliedSearch, category, dietaryTag]);
+  }, [page, appliedSearch, category, dietaryTag, selectedHouseholdId, householdsLoaded]);
 
   useEffect(() => {
     loadRecipes();
@@ -159,32 +187,57 @@ export default function RecipesPage() {
             )}
           </form>
 
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => handleCategoryChange('')}
-              className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
-                category === ''
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              All Categories
-            </button>
-            {RECIPE_CATEGORIES.map((cat) => (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-2">
               <button
-                key={cat}
                 type="button"
-                onClick={() => handleCategoryChange(cat)}
-                className={`rounded-full px-3 py-1 text-xs font-medium capitalize cursor-pointer ${
-                  category === cat
+                onClick={() => handleCategoryChange('')}
+                className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
+                  category === ''
                     ? 'bg-slate-900 text-white'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                {cat}
+                All Categories
               </button>
-            ))}
+              {RECIPE_CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => handleCategoryChange(cat)}
+                  className={`rounded-full px-3 py-1 text-xs font-medium capitalize cursor-pointer ${
+                    category === cat
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            {households.length > 0 && (
+              <div className="flex items-center gap-2 text-xs">
+                <label
+                  htmlFor="catalogue-household-select"
+                  className="font-medium text-slate-600"
+                >
+                  Live Pricing Household:
+                </label>
+                <select
+                  id="catalogue-household-select"
+                  value={selectedHouseholdId}
+                  onChange={(e) => setSelectedHouseholdId(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800"
+                >
+                  {households.map((hh) => (
+                    <option key={hh.id} value={hh.id}>
+                      {hh.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
         </section>
 
@@ -254,8 +307,40 @@ export default function RecipesPage() {
 
                       <p className="mt-3 text-xs text-slate-500">
                         {recipe.totalTime} mins &middot; {recipe.servings}{' '}
-                        {recipe.servings === 1 ? 'serving' : 'servings'}
+                        {recipe.servings === 1 ? 'serving' : 'servings'} &middot;{' '}
+                        {recipe.ingredients?.length || 0} ingredients
                       </p>
+
+                      {recipe.shoppingList?.summary && (
+                        <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-600">Est. Shopping Cost:</span>
+                            <span className="font-mono font-bold text-slate-900">
+                              {recipe.pricing
+                                ? formatCurrency(
+                                    recipe.shoppingList.summary.totalShoppingCost,
+                                    recipe.shoppingList.summary.currency
+                                  )
+                                : 'Select household'}
+                            </span>
+                          </div>
+                          {recipe.pricing && (
+                            <div className="flex items-center justify-between text-[11px] text-slate-500">
+                              <span>
+                                Full recipe:{' '}
+                                {formatCurrency(
+                                  recipe.shoppingList.summary.totalRecipeCost,
+                                  recipe.shoppingList.summary.currency
+                                )}
+                              </span>
+                              <span>
+                                {recipe.shoppingList.summary.pricedCount}/
+                                {recipe.shoppingList.summary.totalItemsCount} priced
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {recipe.dietaryTags.length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-1.5">

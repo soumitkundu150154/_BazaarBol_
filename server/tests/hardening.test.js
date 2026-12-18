@@ -13,6 +13,7 @@ import User from '../src/models/User.js';
 import Household from '../src/models/Household.js';
 import Recipe from '../src/models/Recipe.js';
 import MealPlan from '../src/models/MealPlan.js';
+import RegionalPrice from '../src/models/RegionalPrice.js';
 import { aiRateLimiter } from '../src/middleware/rateLimit.js';
 import { redactSensitiveText } from '../src/utils/sanitizeError.js';
 
@@ -128,6 +129,8 @@ describe('Milestone 3 Hardening: Atomic Save, Rate Limiting, and Sanitized Error
         usersStore.find((u) => u.email === String(query.email).toLowerCase()) || null
       )
     );
+    t.mock.method(RegionalPrice, 'find', async () => []);
+    t.mock.method(RegionalPrice, 'countDocuments', async () => 0);
     t.mock.method(User, 'findById', (id) =>
       makeChainableQuery(() => findUserRaw(id))
     );

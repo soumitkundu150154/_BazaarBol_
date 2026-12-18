@@ -7,9 +7,14 @@ import {
   fetchHouseholdBalances,
   fetchHouseholdBudgets,
   fetchHouseholdDetails,
+  updateHouseholdLocation,
   upsertHouseholdBudget,
 } from '../services/api';
-import { formatCurrency, SUPPORTED_CURRENCIES } from '../utils/mealUtils';
+import {
+  formatCurrency,
+  INDIAN_CITY_PRESETS,
+  SUPPORTED_CURRENCIES,
+} from '../utils/mealUtils';
 
 export default function HouseholdDetailsPage() {
   const { householdId } = useParams();
@@ -29,6 +34,18 @@ export default function HouseholdDetailsPage() {
   const [savingBudget, setSavingBudget] = useState(false);
   const [budgetError, setBudgetError] = useState('');
 
+  // Household pricing location config
+  const [locationForm, setLocationForm] = useState({
+    country: 'India',
+    state: '',
+    city: '',
+    pincode: '',
+    currency: 'INR',
+  });
+  const [savingLocation, setSavingLocation] = useState(false);
+  const [locationMsg, setLocationMsg] = useState('');
+  const [locationError, setLocationError] = useState('');
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
@@ -43,6 +60,15 @@ export default function HouseholdDetailsPage() {
         fetchCookingSessions(householdId, { status: 'active' }).catch(() => []),
       ]);
       setHousehold(hhData);
+      if (hhData?.pricingLocation) {
+        setLocationForm({
+          country: hhData.pricingLocation.country || 'India',
+          state: hhData.pricingLocation.state || '',
+          city: hhData.pricingLocation.city || '',
+          pincode: hhData.pricingLocation.pincode || '',
+          currency: hhData.pricingLocation.currency || 'INR',
+        });
+      }
       setBudgetData(budgetsInfo);
       if (balancesInfo?.balances) {
         setBalancesData(balancesInfo.balances);
@@ -105,6 +131,40 @@ export default function HouseholdDetailsPage() {
       });
     } catch (err) {
       setBudgetError(err.message || 'Unable to remove budget.');
+    }
+  };
+
+  const handleApplyCityPreset = (presetLabel) => {
+    const preset = INDIAN_CITY_PRESETS.find((p) => p.label === presetLabel);
+    if (!preset) return;
+    setLocationForm((prev) => ({
+      ...prev,
+      country: 'India',
+      state: preset.state,
+      city: preset.city,
+      pincode: preset.pincode,
+    }));
+  };
+
+  const handleSaveLocation = async (event) => {
+    event.preventDefault();
+    setSavingLocation(true);
+    setLocationError('');
+    setLocationMsg('');
+    try {
+      const res = await updateHouseholdLocation(householdId, locationForm);
+      setHousehold(res.household);
+      const refreshedBudgets = await fetchHouseholdBudgets(householdId);
+      setBudgetData(refreshedBudgets);
+      setLocationMsg(
+        `Updated location to ${
+          res.pricingRefresh?.locationLabel || locationForm.city || locationForm.country
+        } and refreshed regional estimates.`
+      );
+    } catch (err) {
+      setLocationError(err.message || 'Unable to update pricing location.');
+    } finally {
+      setSavingLocation(false);
     }
   };
 
@@ -366,6 +426,24 @@ export default function HouseholdDetailsPage() {
                           </p>
                         </div>
                         <div>
+                          <p className="text-slate-500">Auto/Regional Est.</p>
+                          <p className="font-mono text-sky-800">
+                            {formatCurrency(
+                              budget.automaticEstimatedSpending ?? 0,
+                              budget.currency
+                            )}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500">Corrected (Overrides)</p>
+                          <p className="font-mono text-indigo-800">
+                            {formatCurrency(
+                              budget.actualOverrideSpending ?? 0,
+                              budget.currency
+                            )}
+                          </p>
+                        </div>
+                        <div>
                           <p className="text-slate-500">Remaining</p>
                           <p
                             className={`font-mono font-semibold ${
@@ -410,6 +488,118 @@ export default function HouseholdDetailsPage() {
                   ))}
                 </div>
               )}
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 className="text-lg font-semibold text-slate-900">
+                    Household Pricing Location
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Automatic market estimates and live pricing adapt to your selected city/state without requiring GPS.
+                  </p>
+                </div>
+                <select
+                  aria-label="City Preset"
+                  defaultValue=""
+                  onChange={(e) => {
+                    if (e.target.value) handleApplyCityPreset(e.target.value);
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+                >
+                  <option value="" disabled>
+                    Quick Select Indian City...
+                  </option>
+                  {INDIAN_CITY_PRESETS.map((preset) => (
+                    <option key={preset.label} value={preset.label}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {locationError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+                >
+                  {locationError}
+                </div>
+              )}
+              {locationMsg && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                  {locationMsg}
+                </div>
+              )}
+
+              <form onSubmit={handleSaveLocation} className="grid gap-3 sm:grid-cols-12">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Country
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={locationForm.country}
+                    onChange={(e) =>
+                      setLocationForm((p) => ({ ...p, country: e.target.value }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-medium text-slate-700">
+                    State
+                  </label>
+                  <input
+                    type="text"
+                    value={locationForm.state}
+                    onChange={(e) =>
+                      setLocationForm((p) => ({ ...p, state: e.target.value }))
+                    }
+                    placeholder="e.g., Karnataka"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-medium text-slate-700">
+                    City
+                  </label>
+                  <input
+                    type="text"
+                    value={locationForm.city}
+                    onChange={(e) =>
+                      setLocationForm((p) => ({ ...p, city: e.target.value }))
+                    }
+                    placeholder="e.g., Bengaluru"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700">
+                    PIN Code
+                  </label>
+                  <input
+                    type="text"
+                    value={locationForm.pincode}
+                    onChange={(e) =>
+                      setLocationForm((p) => ({ ...p, pincode: e.target.value }))
+                    }
+                    placeholder="560001"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2 flex items-end">
+                  <button
+                    type="submit"
+                    disabled={savingLocation}
+                    className="w-full rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    {savingLocation ? 'Updating...' : 'Save Location'}
+                  </button>
+                </div>
+              </form>
             </section>
 
             <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">

@@ -76,6 +76,53 @@ export const addDaysIsoDate = (isoDate, days) => {
   return dt.toISOString().slice(0, 10);
 };
 
+export const INDIAN_CITY_PRESETS = [
+  { label: 'All-India Default', city: '', state: '', pincode: '' },
+  { label: 'Bengaluru, Karnataka', city: 'Bengaluru', state: 'Karnataka', pincode: '560001' },
+  { label: 'Mumbai, Maharashtra', city: 'Mumbai', state: 'Maharashtra', pincode: '400001' },
+  { label: 'Delhi NCR, Delhi', city: 'Delhi', state: 'Delhi', pincode: '110001' },
+  { label: 'Pune, Maharashtra', city: 'Pune', state: 'Maharashtra', pincode: '411001' },
+  { label: 'Hyderabad, Telangana', city: 'Hyderabad', state: 'Telangana', pincode: '500001' },
+  { label: 'Chennai, Tamil Nadu', city: 'Chennai', state: 'Tamil Nadu', pincode: '600001' },
+  { label: 'Kolkata, West Bengal', city: 'Kolkata', state: 'West Bengal', pincode: '700001' },
+];
+
+export const getPriceStatusMeta = (priceStatus, isStale = false) => {
+  if (priceStatus === 'manual_override') {
+    return {
+      label: 'Manual Override',
+      shortLabel: 'Manual',
+      className: 'bg-indigo-100 text-indigo-800 border-indigo-200',
+    };
+  }
+  if (priceStatus === 'live_market') {
+    if (isStale) {
+      return {
+        label: 'Cached Live (Stale)',
+        shortLabel: 'Cached Stale',
+        className: 'bg-amber-100 text-amber-800 border-amber-200',
+      };
+    }
+    return {
+      label: 'Live Retailer Price',
+      shortLabel: 'Live Price',
+      className: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    };
+  }
+  if (priceStatus === 'regional_estimate') {
+    return {
+      label: 'Regional Market Estimate',
+      shortLabel: 'Regional Est.',
+      className: 'bg-sky-100 text-sky-800 border-sky-200',
+    };
+  }
+  return {
+    label: 'Unavailable Price',
+    shortLabel: 'Unavailable',
+    className: 'bg-amber-50 text-amber-700 border-amber-200',
+  };
+};
+
 export const getWeekDays = (weekStartIso) => {
   return Array.from({ length: 7 }, (_, index) => {
     const iso = addDaysIsoDate(weekStartIso, index);

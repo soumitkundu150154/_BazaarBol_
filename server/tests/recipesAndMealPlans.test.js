@@ -15,6 +15,7 @@ import Recipe from '../src/models/Recipe.js';
 import MealPlan from '../src/models/MealPlan.js';
 import GroceryItem from '../src/models/GroceryItem.js';
 import IngredientPrice from '../src/models/IngredientPrice.js';
+import RegionalPrice from '../src/models/RegionalPrice.js';
 import { scaleIngredients } from '../src/utils/scaling.js';
 
 const makeChainableQuery = (resolver) => {
@@ -407,6 +408,8 @@ describe('Milestone 2: Meal Planning and Recipe Management', () => {
     });
     t.mock.method(GroceryItem, 'find', () => makeChainableQuery(() => []));
     t.mock.method(IngredientPrice, 'find', () => makeChainableQuery(() => []));
+    t.mock.method(RegionalPrice, 'find', () => makeChainableQuery(() => []));
+    t.mock.method(RegionalPrice, 'countDocuments', async () => 0);
   });
 
   afterEach((t) => {

@@ -2,11 +2,14 @@ import mongoose from 'mongoose';
 import Recipe, { RECIPE_CATEGORIES } from '../models/Recipe.js';
 import MealPlan from '../models/MealPlan.js';
 import Household from '../models/Household.js';
-import IngredientPrice from '../models/IngredientPrice.js';
+import PantryItem from '../models/PantryItem.js';
+import defaultPriceResolver from '../pricing/priceResolver.js';
 import AppError from '../utils/AppError.js';
+import { groupPantryByName } from '../utils/ingredients.js';
 import { calculateScaleFactor, scaleIngredients } from '../utils/scaling.js';
 import {
   calculateRecipeCost,
+  calculateRecipeShoppingList,
   groupPricesByNormalizedName,
 } from '../utils/pricing.js';
 import { cleanupDeletedMealPlansFromGroceries } from './groceryController.js';
@@ -65,6 +68,47 @@ export const sanitizeRecipe = (recipe, requestedServings = null) => {
   };
 };
 
+const resolveAuthorizedHouseholdPricingContext = async (
+  householdIdRaw,
+  userId,
+  ingredientInputs = []
+) => {
+  const householdId = String(householdIdRaw || '').trim();
+  if (!mongoose.Types.ObjectId.isValid(householdId)) {
+    throw new AppError('Invalid household ID.', 400);
+  }
+
+  const household = await Household.findById(householdId);
+  if (!household) {
+    throw new AppError('Household not found.', 404);
+  }
+
+  const isMember = household.members.some((entry) => {
+    const memberId = entry.user?._id ? entry.user._id : entry.user;
+    return String(memberId) === String(userId);
+  });
+  if (!isMember) {
+    throw new AppError('Access denied: you are not a member of this household.', 403);
+  }
+
+  const [resolvedPrices, pantryEntries] = await Promise.all([
+    defaultPriceResolver.resolveHouseholdPriceEntries({
+      household,
+      userId,
+      ingredientInputs,
+    }),
+    PantryItem.find({ household: household._id }),
+  ]);
+
+  return {
+    householdId: String(household._id),
+    household,
+    priceMap: groupPricesByNormalizedName(resolvedPrices.entries),
+    pantryByName: groupPantryByName(pantryEntries),
+    locationLabel: resolvedPrices.locationLabel,
+  };
+};
+
 export const listRecipes = async (req, res, next) => {
   try {
     const rawPage = req.query.page !== undefined ? Number(req.query.page) : 1;
@@ -116,12 +160,65 @@ export const listRecipes = async (req, res, next) => {
       Recipe.countDocuments(filter),
     ]);
 
+    let hhContext = null;
+    const allIngInputs = [];
+    for (const r of recipes) {
+      for (const ing of r.ingredients || []) {
+        allIngInputs.push({ name: ing.name, unit: ing.unit });
+      }
+    }
+
+    if (typeof req.query.householdId === 'string' && req.query.householdId.trim()) {
+      hhContext = await resolveAuthorizedHouseholdPricingContext(
+        req.query.householdId,
+        req.user._id,
+        allIngInputs
+      );
+    } else if (allIngInputs.length > 0) {
+      const autoRes = await defaultPriceResolver.resolveHouseholdPriceEntries({
+        household: null,
+        ingredientInputs: allIngInputs,
+        allowLiveFetch: false,
+      });
+      if (autoRes.entries.length > 0) {
+        hhContext = {
+          priceMap: groupPricesByNormalizedName(autoRes.entries),
+          pantryByName: new Map(),
+          isRegionalOnly: true,
+        };
+      }
+    }
+
     const totalPages = Math.max(1, Math.ceil(total / rawLimit));
 
     res.status(200).json({
       status: 'ok',
       data: {
-        recipes: recipes.map((recipe) => sanitizeRecipe(recipe)),
+        recipes: recipes.map((recipe) => {
+          const sanitized = sanitizeRecipe(recipe);
+          if (hhContext) {
+            sanitized.pricing = calculateRecipeCost({
+              ingredients: recipe.ingredients,
+              baseServings: recipe.servings,
+              targetServings: recipe.servings,
+              priceMap: hhContext.priceMap,
+            });
+            sanitized.shoppingList = calculateRecipeShoppingList({
+              ingredients: recipe.ingredients,
+              baseServings: recipe.servings,
+              targetServings: recipe.servings,
+              priceMap: hhContext.priceMap,
+              pantryByName: hhContext.pantryByName,
+            });
+          } else {
+            sanitized.shoppingList = calculateRecipeShoppingList({
+              ingredients: recipe.ingredients,
+              baseServings: recipe.servings,
+              targetServings: recipe.servings,
+            });
+          }
+          return sanitized;
+        }),
         pagination: {
           page: rawPage,
           limit: rawLimit,
@@ -158,34 +255,53 @@ export const getRecipeById = async (req, res, next) => {
       throw new AppError('Recipe not found.', 404);
     }
 
+    const targetServings = requestedServings ?? recipe.servings;
     const sanitized = sanitizeRecipe(recipe, requestedServings);
 
     if (typeof req.query.householdId === 'string' && req.query.householdId.trim()) {
-      const householdId = req.query.householdId.trim();
-      if (!mongoose.Types.ObjectId.isValid(householdId)) {
-        throw new AppError('Invalid household ID.', 400);
-      }
+      const hhContext = await resolveAuthorizedHouseholdPricingContext(
+        req.query.householdId,
+        req.user._id,
+        (recipe.ingredients || []).map((ing) => ({ name: ing.name, unit: ing.unit }))
+      );
 
-      const household = await Household.findById(householdId);
-      if (!household) {
-        throw new AppError('Household not found.', 404);
-      }
-
-      const isMember = household.members.some((entry) => {
-        const memberId = entry.user?._id ? entry.user._id : entry.user;
-        return String(memberId) === String(req.user._id);
-      });
-      if (!isMember) {
-        throw new AppError('Access denied: you are not a member of this household.', 403);
-      }
-
-      const priceEntries = await IngredientPrice.find({ household: household._id });
-      const priceMap = groupPricesByNormalizedName(priceEntries);
       sanitized.pricing = calculateRecipeCost({
         ingredients: recipe.ingredients,
         baseServings: recipe.servings,
-        targetServings: requestedServings ?? recipe.servings,
-        priceMap,
+        targetServings,
+        priceMap: hhContext.priceMap,
+      });
+
+      sanitized.shoppingList = calculateRecipeShoppingList({
+        ingredients: recipe.ingredients,
+        baseServings: recipe.servings,
+        targetServings,
+        priceMap: hhContext.priceMap,
+        pantryByName: hhContext.pantryByName,
+      });
+    } else {
+      const autoRes = await defaultPriceResolver.resolveHouseholdPriceEntries({
+        household: null,
+        ingredientInputs: (recipe.ingredients || []).map((ing) => ({
+          name: ing.name,
+          unit: ing.unit,
+        })),
+        allowLiveFetch: false,
+      });
+      const autoPriceMap = groupPricesByNormalizedName(autoRes.entries);
+      if (autoRes.entries.length > 0) {
+        sanitized.pricing = calculateRecipeCost({
+          ingredients: recipe.ingredients,
+          baseServings: recipe.servings,
+          targetServings,
+          priceMap: autoPriceMap,
+        });
+      }
+      sanitized.shoppingList = calculateRecipeShoppingList({
+        ingredients: recipe.ingredients,
+        baseServings: recipe.servings,
+        targetServings,
+        priceMap: autoPriceMap,
       });
     }
 

@@ -21,6 +21,7 @@ import PantryItem from '../src/models/PantryItem.js';
 import GroceryItem from '../src/models/GroceryItem.js';
 import IngredientPrice from '../src/models/IngredientPrice.js';
 import HouseholdBudget from '../src/models/HouseholdBudget.js';
+import RegionalPrice from '../src/models/RegionalPrice.js';
 import {
   calculateBudgetSummary,
   calculateGroceryListCost,
@@ -295,6 +296,8 @@ describe('M5 — Price CRUD, Budgets, Cost Integration, and AI Smart Alternative
     Household.findById = (id) =>
       makeChainableQuery(() => householdsStore.find((h) => String(h._id) === String(id)) || null);
 
+    Recipe.find = () => makeChainableQuery(() => recipesStore);
+    Recipe.countDocuments = async () => recipesStore.length;
     Recipe.findById = (id) =>
       makeChainableQuery(() => recipesStore.find((r) => String(r._id) === String(id)) || null);
 
@@ -427,12 +430,17 @@ describe('M5 — Price CRUD, Budgets, Cost Integration, and AI Smart Alternative
       const [removed] = budgetsStore.splice(idx, 1);
       return removed;
     };
+
+    RegionalPrice.find = () => makeChainableQuery(() => []);
+    RegionalPrice.countDocuments = async () => 0;
   });
 
   afterEach(() => {
     delete User.findOne;
     delete User.findById;
     delete Household.findById;
+    delete Recipe.find;
+    delete Recipe.countDocuments;
     delete Recipe.findById;
     delete MealPlan.find;
     delete PantryItem.find;
@@ -447,6 +455,8 @@ describe('M5 — Price CRUD, Budgets, Cost Integration, and AI Smart Alternative
     delete HouseholdBudget.find;
     delete HouseholdBudget.findOneAndUpdate;
     delete HouseholdBudget.findOneAndDelete;
+    delete RegionalPrice.find;
+    delete RegionalPrice.countDocuments;
   });
 
   it('supports price CRUD, prevents duplicate compatible units, and enforces household isolation', async () => {
@@ -902,5 +912,196 @@ describe('M5 — Price CRUD, Budgets, Cost Integration, and AI Smart Alternative
     assert.equal(creatorAttempt.status, 200);
     assert.equal(creatorAttempt.body.data.recipe.ingredients[0].name, 'Tofu');
     assert.equal(creatorAttempt.body.data.recipe.pricing.totalEstimatedCost, 100);
+  });
+
+  it('builds a full recipe shopping list with pantry subtraction and live pricing in both recipe details and catalogue', async () => {
+    const { user, household, token } = await createUserAndHousehold(
+      'Shopper',
+      'shopper@example.com',
+      'Live Pricing Kitchen'
+    );
+    const { token: outsiderToken } = await createUserAndHousehold(
+      'Other',
+      'other@example.com',
+      'Foreign Kitchen'
+    );
+
+    const recipeDoc = makeDoc(recipesStore, {
+      _id: new mongoose.Types.ObjectId(),
+      name: 'Paneer Tikka',
+      description: 'Marinated paneer',
+      category: 'dinner',
+      cuisine: 'Indian',
+      servings: 2,
+      preparationTime: 15,
+      cookingTime: 20,
+      ingredients: [
+        { name: 'Paneer', quantity: 200, unit: 'g' },
+        { name: 'Paneer', quantity: 50, unit: 'g' }, // duplicate entry consolidates to 250g -> x2 = 500g
+        { name: 'Yogurt', quantity: 100, unit: 'ml' },
+      ],
+      instructions: ['Marinate paneer in yogurt.', 'Grill until golden.'],
+      dietaryTags: ['vegetarian'],
+      createdBy: user._id,
+    });
+    recipesStore.push(recipeDoc);
+
+    // Pantry already has 200g Paneer for this household -> 500g required - 200g pantry = 300g to buy
+    pantryStore.push({
+      _id: new mongoose.Types.ObjectId(),
+      household: household._id,
+      name: 'Paneer',
+      normalizedName: 'paneer',
+      quantity: 200,
+      unit: 'g',
+    });
+
+    pricesStore.push(
+      makeDoc(pricesStore, {
+        _id: new mongoose.Types.ObjectId(),
+        household: household._id,
+        name: 'Paneer',
+        normalizedName: 'paneer',
+        priceAmount: 200,
+        basisQuantity: 500,
+        basisUnit: 'g',
+        unitGroup: 'mass',
+        currency: 'INR',
+      })
+    );
+
+    // Details with ?servings=4&householdId=...
+    const detailsRes = await request(app)
+      .get(`/api/recipes/${recipeDoc._id}?servings=4&householdId=${household._id}`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(detailsRes.status, 200);
+    const list = detailsRes.body.data.recipe.shoppingList;
+    assert.equal(list.items.length, 2); // consolidated Paneer + Yogurt
+    const paneerRow = list.items.find((i) => i.normalizedName === 'paneer');
+    assert.equal(paneerRow.requiredQuantity, 500);
+    assert.equal(paneerRow.availableInPantry, 200);
+    assert.equal(paneerRow.toBuyQuantity, 300);
+    assert.equal(paneerRow.fullRecipeCost, 200);
+    assert.equal(paneerRow.estimatedShoppingCost, 120);
+    assert.equal(list.summary.totalRecipeCost, 200);
+    assert.equal(list.summary.totalShoppingCost, 120);
+
+    // Catalogue endpoint with ?householdId=... returns live shopping summary per recipe
+    const listRes = await request(app)
+      .get(`/api/recipes?householdId=${household._id}`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(listRes.status, 200);
+    // Base servings = 2 (250g Paneer = ₹100; minus 200g pantry => 50g to buy = ₹20)
+    assert.equal(listRes.body.data.recipes[0].pricing.totalEstimatedCost, 100);
+    assert.equal(listRes.body.data.recipes[0].shoppingList.summary.totalRecipeCost, 100);
+    assert.equal(listRes.body.data.recipes[0].shoppingList.summary.totalShoppingCost, 20);
+
+    // Unauthorized householdId on catalogue is rejected
+    const forbiddenList = await request(app)
+      .get(`/api/recipes?householdId=${household._id}`)
+      .set('Authorization', `Bearer ${outsiderToken}`);
+    assert.equal(forbiddenList.status, 403);
+  });
+
+  it('estimates full recipe cost, shopping cost, and alternative dish & ingredient prices while planning a meal', async () => {
+    const { household, token } = await createUserAndHousehold(
+      'PlannerPro',
+      'plannerpro@example.com',
+      'Planner Home'
+    );
+    const { token: outsiderToken } = await createUserAndHousehold(
+      'Intruder',
+      'intruder@example.com',
+      'Intruder Home'
+    );
+
+    pantryStore.push({
+      _id: new mongoose.Types.ObjectId(),
+      household: household._id,
+      name: 'Chicken',
+      normalizedName: 'chicken',
+      quantity: 200,
+      unit: 'g',
+    });
+
+    pricesStore.push(
+      makeDoc(pricesStore, {
+        _id: new mongoose.Types.ObjectId(),
+        household: household._id,
+        name: 'Chicken',
+        normalizedName: 'chicken',
+        priceAmount: 300,
+        basisQuantity: 1,
+        basisUnit: 'kg',
+        unitGroup: 'mass',
+        currency: 'INR',
+      }),
+      makeDoc(pricesStore, {
+        _id: new mongoose.Types.ObjectId(),
+        household: household._id,
+        name: 'Basmati Rice',
+        normalizedName: 'basmati rice',
+        priceAmount: 120,
+        basisQuantity: 1,
+        basisUnit: 'kg',
+        unitGroup: 'mass',
+        currency: 'INR',
+      }),
+      makeDoc(pricesStore, {
+        _id: new mongoose.Types.ObjectId(),
+        household: household._id,
+        name: 'Soya Chunks',
+        priceAmount: 80,
+        basisQuantity: 500,
+        basisUnit: 'g',
+        unitGroup: 'mass',
+        currency: 'INR',
+      })
+    );
+
+    const res = await request(app)
+      .post(`/api/households/${household._id}/ai/estimate-plan-cost`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        recipe: {
+          servings: 4,
+          ingredients: [
+            { name: 'Chicken', quantity: 500, unit: 'g' }, // ₹150 full (300g buy = ₹90)
+            { name: 'Basmati Rice', quantity: 500, unit: 'g' }, // ₹60 full & buy
+          ],
+        },
+        alternatives: [
+          {
+            title: 'Soya Pulao',
+            ingredients: [
+              { name: 'Soya Chunks', quantity: 250, unit: 'g' }, // ₹40
+              { name: 'Basmati Rice', quantity: 500, unit: 'g' }, // ₹60
+            ],
+          },
+        ],
+      });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.pricing.totalEstimatedCost, 210);
+    assert.equal(res.body.data.pricing.items[0].estimatedCost, 150);
+    assert.equal(res.body.data.pricing.items[1].estimatedCost, 60);
+    assert.equal(res.body.data.shoppingList.summary.totalShoppingCost, 150);
+
+    const alt = res.body.data.alternativesPricing[0];
+    assert.equal(alt.pricing.totalEstimatedCost, 100);
+    assert.equal(alt.pricing.items[0].estimatedCost, 40);
+    assert.equal(alt.pricing.items[1].estimatedCost, 60);
+    assert.equal(alt.savingsVsMain, 110);
+
+    const forbiddenRes = await request(app)
+      .post(`/api/households/${household._id}/ai/estimate-plan-cost`)
+      .set('Authorization', `Bearer ${outsiderToken}`)
+      .send({
+        recipe: {
+          servings: 2,
+          ingredients: [{ name: 'Chicken', quantity: 200, unit: 'g' }],
+        },
+      });
+    assert.equal(forbiddenRes.status, 403);
   });
 });

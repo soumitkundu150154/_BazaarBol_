@@ -1,9 +1,13 @@
 import Household from '../models/Household.js';
+import GroceryItem from '../models/GroceryItem.js';
+import PantryItem from '../models/PantryItem.js';
+import defaultPriceResolver from '../pricing/priceResolver.js';
 import AppError from '../utils/AppError.js';
 import { generateInviteCode } from '../utils/inviteCode.js';
 import {
   validateCreateHouseholdInput,
   validateJoinHouseholdInput,
+  validateUpdateHouseholdLocationInput,
 } from '../utils/validators.js';
 
 const MAX_INVITE_CODE_ATTEMPTS = 5;
@@ -39,6 +43,13 @@ export const sanitizeHousehold = (household) => ({
   name: household.name,
   description: household.description || '',
   inviteCode: household.inviteCode,
+  pricingLocation: {
+    country: household.pricingLocation?.country || 'India',
+    state: household.pricingLocation?.state || '',
+    city: household.pricingLocation?.city || '',
+    pincode: household.pricingLocation?.pincode || '',
+    currency: (household.pricingLocation?.currency || 'INR').toUpperCase(),
+  },
   createdBy: sanitizePersonRef(household.createdBy),
   members: sanitizeMembers(household.members),
   memberCount: Array.isArray(household.members) ? household.members.length : 0,
@@ -181,6 +192,70 @@ export const getHouseholdMembers = async (req, res, next) => {
         householdId: String(req.household._id),
         householdName: req.household.name,
         members: sanitizeMembers(req.household.members),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateHouseholdLocation = async (req, res, next) => {
+  try {
+    const location = validateUpdateHouseholdLocationInput(req.body);
+
+    const updated = await Household.findByIdAndUpdate(
+      req.household._id,
+      { $set: { pricingLocation: location } },
+      { new: true, runValidators: true }
+    )
+      .populate('members.user', 'name email')
+      .populate('createdBy', 'name email');
+
+    const targetHousehold = updated || req.household;
+    if (!updated) {
+      targetHousehold.pricingLocation = location;
+    }
+
+    let pricingRefresh = {
+      refreshedCount: 0,
+      liveProviderConfigured: false,
+    };
+
+    if (typeof GroceryItem.find === 'function' && typeof PantryItem.find === 'function') {
+      const [groceryDocs, pantryDocs] = await Promise.all([
+        GroceryItem.find({ household: req.household._id }),
+        PantryItem.find({ household: req.household._id }),
+      ]);
+      const resolved = await defaultPriceResolver.resolveHouseholdPriceEntries({
+        household: targetHousehold,
+        userId: req.user._id,
+        ingredientInputs: [
+          ...groceryDocs.map((g) => ({
+            name: g.name,
+            normalizedName: g.normalizedName,
+            unit: g.unit,
+          })),
+          ...pantryDocs.map((p) => ({
+            name: p.name,
+            normalizedName: p.normalizedName,
+            unit: p.unit,
+          })),
+        ],
+        forceRefresh: true,
+        persistAutoEntries: true,
+      });
+      pricingRefresh = {
+        refreshedCount: resolved.entries.length,
+        liveProviderConfigured: resolved.liveProviderConfigured,
+        locationLabel: resolved.locationLabel,
+      };
+    }
+
+    res.status(200).json({
+      status: 'ok',
+      data: {
+        household: sanitizeHousehold(targetHousehold),
+        pricingRefresh,
       },
     });
   } catch (error) {

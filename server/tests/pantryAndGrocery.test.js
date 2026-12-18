@@ -17,6 +17,7 @@ import PantryItem from '../src/models/PantryItem.js';
 import GroceryItem from '../src/models/GroceryItem.js';
 import IngredientPrice from '../src/models/IngredientPrice.js';
 import HouseholdBudget from '../src/models/HouseholdBudget.js';
+import RegionalPrice from '../src/models/RegionalPrice.js';
 import {
   areUnitsCompatible,
   buildMissingGroceryItems,
@@ -505,6 +506,8 @@ describe('Milestone 4: Pantry & Grocery Management', () => {
     });
     t.mock.method(IngredientPrice, 'find', () => makeChainableQuery(() => []));
     t.mock.method(HouseholdBudget, 'find', () => makeChainableQuery(() => []));
+    t.mock.method(RegionalPrice, 'find', () => makeChainableQuery(() => []));
+    t.mock.method(RegionalPrice, 'countDocuments', async () => 0);
   });
 
   afterEach((t) => {

@@ -7,13 +7,16 @@ import {
   deleteIngredientPrice,
   deletePantryItem,
   fetchHouseholdDetails,
-  fetchIngredientPrices,
+  fetchHouseholdPriceCatalog,
   fetchPantryItems,
+  refreshHouseholdPrices,
+  restoreAutomaticPrice,
   updateIngredientPrice,
   updatePantryItem,
 } from '../services/api';
 import {
   formatCurrency,
+  getPriceStatusMeta,
   PANTRY_CATEGORIES,
   SUPPORTED_CURRENCIES,
 } from '../utils/mealUtils';
@@ -25,6 +28,9 @@ export default function PantryPage() {
   const [household, setHousehold] = useState(null);
   const [items, setItems] = useState([]);
   const [prices, setPrices] = useState([]);
+  const [regionalEstimates, setRegionalEstimates] = useState([]);
+  const [priceLocationLabel, setPriceLocationLabel] = useState('India');
+  const [refreshingPrices, setRefreshingPrices] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -77,17 +83,19 @@ export default function PantryPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [hhData, pantryList, priceList] = await Promise.all([
+      const [hhData, pantryList, priceCatalog] = await Promise.all([
         fetchHouseholdDetails(householdId),
         fetchPantryItems(householdId, {
           search: appliedSearch,
           category: categoryFilter,
         }),
-        fetchIngredientPrices(householdId, { search: appliedSearch }),
+        fetchHouseholdPriceCatalog(householdId, { search: appliedSearch }),
       ]);
       setHousehold(hhData);
       setItems(pantryList);
-      setPrices(priceList);
+      setPrices(priceCatalog.prices || []);
+      setRegionalEstimates(priceCatalog.regionalEstimates || []);
+      setPriceLocationLabel(priceCatalog.locationLabel || 'India');
       setError('');
     } catch (err) {
       setError(err.message || 'Unable to load household pantry and prices.');
@@ -266,12 +274,52 @@ export default function PantryPage() {
     setActionError('');
     try {
       await deleteIngredientPrice(householdId, priceId);
-      setPrices((prev) => prev.filter((entry) => entry.id !== priceId));
+      await loadData();
     } catch (err) {
       setActionError(err.message || 'Unable to delete ingredient price.');
     } finally {
       setBusyId('');
     }
+  };
+
+  const handleRestoreAutomaticPrice = async (priceId) => {
+    setBusyId(priceId);
+    setActionError('');
+    try {
+      await restoreAutomaticPrice(householdId, priceId);
+      await loadData();
+    } catch (err) {
+      setActionError(err.message || 'Unable to restore automatic price.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleRefreshAllPrices = async () => {
+    setRefreshingPrices(true);
+    setActionError('');
+    try {
+      const refreshed = await refreshHouseholdPrices(householdId);
+      setPrices(refreshed.prices || []);
+      setRegionalEstimates(refreshed.regionalEstimates || []);
+      if (refreshed.locationLabel) setPriceLocationLabel(refreshed.locationLabel);
+    } catch (err) {
+      setActionError(err.message || 'Unable to refresh live/regional prices.');
+    } finally {
+      setRefreshingPrices(false);
+    }
+  };
+
+  const prefillOverrideFromEstimate = (est) => {
+    setPriceForm({
+      name: est.name,
+      priceAmount: String(est.priceAmount),
+      basisQuantity: String(est.basisQuantity),
+      basisUnit: est.basisUnit || '',
+      currency: est.currency || 'INR',
+      source: 'Household manual override',
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
@@ -454,12 +502,32 @@ export default function PantryPage() {
 
         {activeTab === 'prices' && (
           <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h2 className="text-lg font-semibold text-slate-900">
-              Add Ingredient Price
-            </h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Enter household-known prices (e.g., ₹60 per 1 kg). Prices are never invented automatically.
-            </p>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">
+                  Manual Price Override &amp; Automatic Estimates
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Automatic regional &amp; live prices use location <strong>{priceLocationLabel}</strong>. Enter a correction below to override any automatic estimate; manual overrides are never overwritten on refresh.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  to={`/households/${householdId}`}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Change Location
+                </Link>
+                <button
+                  type="button"
+                  disabled={refreshingPrices}
+                  onClick={handleRefreshAllPrices}
+                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {refreshingPrices ? 'Refreshing...' : 'Refresh Live / Regional Prices'}
+                </button>
+              </div>
+            </div>
 
             {priceFormError && (
               <div
@@ -842,151 +910,254 @@ export default function PantryPage() {
         )}
 
         {!loading && !error && activeTab === 'prices' && (
-          prices.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm">
-              <p className="text-sm font-medium text-slate-800">
-                No ingredient prices stored yet.
-              </p>
-              <p className="mt-1 text-sm text-slate-500">
-                Add prices above to enable deterministic recipe and grocery cost calculations.
-              </p>
-            </div>
-          ) : (
+          <div className="space-y-6">
             <section className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
-              <ul className="divide-y divide-slate-200">
-                {prices.map((entry) => {
-                  const isEditing = editingPriceId === entry.id;
-                  return (
-                    <li key={entry.id} className="p-4 sm:px-6">
-                      {isEditing ? (
-                        <div className="grid gap-2 sm:grid-cols-12 items-center">
-                          <input
-                            type="text"
-                            value={editPriceForm.name}
-                            onChange={(e) =>
-                              setEditPriceForm((p) => ({ ...p, name: e.target.value }))
-                            }
-                            className="sm:col-span-3 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-                          />
-                          <input
-                            type="number"
-                            step="any"
-                            min={0}
-                            value={editPriceForm.priceAmount}
-                            onChange={(e) =>
-                              setEditPriceForm((p) => ({
-                                ...p,
-                                priceAmount: e.target.value,
-                              }))
-                            }
-                            className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-                          />
-                          <select
-                            value={editPriceForm.currency}
-                            onChange={(e) =>
-                              setEditPriceForm((p) => ({
-                                ...p,
-                                currency: e.target.value,
-                              }))
-                            }
-                            className="sm:col-span-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
-                          >
-                            {SUPPORTED_CURRENCIES.map((cur) => (
-                              <option key={cur} value={cur}>
-                                {cur}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            type="number"
-                            step="any"
-                            min={0.001}
-                            value={editPriceForm.basisQuantity}
-                            onChange={(e) =>
-                              setEditPriceForm((p) => ({
-                                ...p,
-                                basisQuantity: e.target.value,
-                              }))
-                            }
-                            className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-                          />
-                          <input
-                            type="text"
-                            value={editPriceForm.basisUnit}
-                            onChange={(e) =>
-                              setEditPriceForm((p) => ({
-                                ...p,
-                                basisUnit: e.target.value,
-                              }))
-                            }
-                            className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-                          />
-                          <div className="sm:col-span-2 flex justify-end gap-2">
-                            <button
-                              type="button"
-                              disabled={busyId === entry.id}
-                              onClick={() => handleSavePriceEdit(entry.id)}
-                              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
-                            >
-                              Save
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingPriceId('')}
-                              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <p className="font-semibold text-slate-900">
-                                {entry.name}
-                              </p>
-                              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
-                                {entry.source}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-xs text-slate-500">
-                              Normalized: <span className="font-mono">{entry.normalizedName}</span>
-                              {entry.updatedAt && (
-                                <> &middot; Updated {new Date(entry.updatedAt).toLocaleDateString()}</>
-                              )}
-                            </p>
-                          </div>
+              <div className="border-b border-slate-200 bg-slate-50 px-4 py-3 sm:px-6">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Household Overrides &amp; Cached Live Prices ({prices.length})
+                </h3>
+              </div>
 
-                          <div className="flex items-center gap-3">
-                            <span className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-sm font-semibold text-slate-900">
-                              {formatCurrency(entry.priceAmount, entry.currency)} / {entry.basisQuantity}{' '}
-                              {entry.basisUnit || 'unit'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => startPriceEdit(entry)}
-                              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              {prices.length === 0 ? (
+                <div className="p-6 text-center text-sm text-slate-500">
+                  No household manual overrides or cached live prices yet. Automatic regional estimates below still power recipe and grocery cost calculations.
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-200">
+                  {prices.map((entry) => {
+                    const isEditing = editingPriceId === entry.id;
+                    const badge = getPriceStatusMeta(
+                      entry.priceType || 'manual_override',
+                      entry.isStale
+                    );
+                    return (
+                      <li key={entry.id} className="p-4 sm:px-6">
+                        {isEditing ? (
+                          <div className="grid gap-2 sm:grid-cols-12 items-center">
+                            <input
+                              type="text"
+                              value={editPriceForm.name}
+                              onChange={(e) =>
+                                setEditPriceForm((p) => ({ ...p, name: e.target.value }))
+                              }
+                              className="sm:col-span-3 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                            />
+                            <input
+                              type="number"
+                              step="any"
+                              min={0}
+                              value={editPriceForm.priceAmount}
+                              onChange={(e) =>
+                                setEditPriceForm((p) => ({
+                                  ...p,
+                                  priceAmount: e.target.value,
+                                }))
+                              }
+                              className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                            />
+                            <select
+                              value={editPriceForm.currency}
+                              onChange={(e) =>
+                                setEditPriceForm((p) => ({
+                                  ...p,
+                                  currency: e.target.value,
+                                }))
+                              }
+                              className="sm:col-span-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
                             >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyId === entry.id}
-                              onClick={() => handleDeletePrice(entry.id)}
-                              className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
-                            >
-                              Delete
-                            </button>
+                              {SUPPORTED_CURRENCIES.map((cur) => (
+                                <option key={cur} value={cur}>
+                                  {cur}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="number"
+                              step="any"
+                              min={0.001}
+                              value={editPriceForm.basisQuantity}
+                              onChange={(e) =>
+                                setEditPriceForm((p) => ({
+                                  ...p,
+                                  basisQuantity: e.target.value,
+                                }))
+                              }
+                              className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                            />
+                            <input
+                              type="text"
+                              value={editPriceForm.basisUnit}
+                              onChange={(e) =>
+                                setEditPriceForm((p) => ({
+                                  ...p,
+                                  basisUnit: e.target.value,
+                                }))
+                              }
+                              className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                            />
+                            <div className="sm:col-span-2 flex justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={busyId === entry.id}
+                                onClick={() => handleSavePriceEdit(entry.id)}
+                                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingPriceId('')}
+                                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
+                        ) : (
+                          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="font-semibold text-slate-900">
+                                  {entry.name}
+                                </p>
+                                <span
+                                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${badge.className}`}
+                                >
+                                  {badge.label}
+                                </span>
+                                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                                  {entry.source}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-xs text-slate-500">
+                                Normalized: <span className="font-mono">{entry.normalizedName}</span>
+                                {entry.productName && <> &middot; Product: {entry.productName}</>}
+                                {entry.productUrl && (
+                                  <>
+                                    {' '}
+                                    &middot;{' '}
+                                    <a
+                                      href={entry.productUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="underline text-slate-700"
+                                    >
+                                      Source link
+                                    </a>
+                                  </>
+                                )}
+                                {(entry.fetchedAt || entry.updatedAt) && (
+                                  <>
+                                    {' '}
+                                    &middot; Updated{' '}
+                                    {new Date(
+                                      entry.fetchedAt || entry.updatedAt
+                                    ).toLocaleDateString()}
+                                  </>
+                                )}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-sm font-semibold text-slate-900">
+                                {formatCurrency(entry.priceAmount, entry.currency)} / {entry.basisQuantity}{' '}
+                                {entry.basisUnit || 'unit'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => startPriceEdit(entry)}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                              {entry.isManualOverride !== false && (
+                                <button
+                                  type="button"
+                                  disabled={busyId === entry.id}
+                                  onClick={() => handleRestoreAutomaticPrice(entry.id)}
+                                  className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-800 hover:bg-sky-100 disabled:opacity-50 cursor-pointer"
+                                >
+                                  Restore Auto
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busyId === entry.id}
+                                onClick={() => handleDeletePrice(entry.id)}
+                                className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </section>
-          )
+
+            {/* Regional Estimates Fallback Table */}
+            <section className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+              <div className="border-b border-slate-200 bg-sky-50/70 px-4 py-3 sm:px-6">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Automatic Regional Market Estimates ({regionalEstimates.length}) &middot;{' '}
+                  {priceLocationLabel}
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Used automatically when no manual override or live retailer price applies. Labeled clearly as regional estimates.
+                </p>
+              </div>
+
+              {regionalEstimates.length === 0 ? (
+                <div className="p-6 text-center text-sm text-slate-500">
+                  All matching regional items are already overridden or filtered out.
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-200">
+                  {regionalEstimates.map((est) => (
+                    <li
+                      key={`${est.id}-${est.unitGroup}`}
+                      className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-semibold text-slate-900">{est.name}</p>
+                          <span className="rounded-full border border-sky-200 bg-sky-100 px-2.5 py-0.5 text-[11px] font-medium text-sky-800">
+                            Regional Estimate ({est.reliability})
+                          </span>
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
+                            {est.locationLabel}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          Source: {est.source}
+                          {est.updatedAt && (
+                            <> &middot; Benchmark {new Date(est.updatedAt).toLocaleDateString()}</>
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <span className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-sm font-semibold text-slate-900">
+                          {formatCurrency(est.priceAmount, est.currency)} / {est.basisQuantity}{' '}
+                          {est.basisUnit || 'unit'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => prefillOverrideFromEstimate(est)}
+                          className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                        >
+                          Override Price
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
         )}
       </main>
     </div>

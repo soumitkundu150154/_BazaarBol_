@@ -36,6 +36,7 @@ export const aiMealPlanRequestSchema = z
   .object({
     prompt: z.string().trim().max(1000).optional().default(''),
     dishName: z.string().trim().max(120).optional().default(''),
+    householdId: z.string().trim().optional(),
     peopleCount: z.preprocess(
       (val) => (val === undefined || val === null || val === '' ? undefined : val),
       z.coerce.number().int().min(1).max(100).optional()
@@ -91,6 +92,7 @@ export const aiAlternativeSchema = z.object({
   title: z.string().trim().min(1).max(120),
   reason: z.string().trim().min(1).max(300),
   substitutionSummary: z.string().trim().max(300).optional().default(''),
+  ingredients: z.array(aiIngredientSchema).max(50).optional().default([]),
 });
 
 export const aiMealPlanOutputSchema = z.object({

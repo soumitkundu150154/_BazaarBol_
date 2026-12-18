@@ -1,4 +1,5 @@
 import {
+  computeQuantityInUnit,
   convertQuantity,
   normalizeIngredientName,
   normalizeUnit,
@@ -19,6 +20,14 @@ export const groupPricesByNormalizedName = (priceEntries = []) => {
     if (!priceMap.has(key)) {
       priceMap.set(key, []);
     }
+    const priceType =
+      entry.priceType ||
+      (entry.isManualOverride === false ? 'regional_estimate' : 'manual_override');
+    const isManualOverride =
+      entry.isManualOverride !== undefined
+        ? Boolean(entry.isManualOverride)
+        : priceType === 'manual_override';
+
     priceMap.get(key).push({
       id: String(entry._id || entry.id),
       name: entry.name,
@@ -29,6 +38,20 @@ export const groupPricesByNormalizedName = (priceEntries = []) => {
       unitGroup: entry.unitGroup || unitInfo.group,
       currency: (entry.currency || 'INR').toUpperCase(),
       source: entry.source || 'user-entered',
+      priceType,
+      isManualOverride,
+      isEstimate: Boolean(
+        entry.isEstimate || priceType === 'regional_estimate'
+      ),
+      isStale: Boolean(entry.isStale),
+      staleReason: entry.staleReason || '',
+      reliability: entry.reliability || (isManualOverride ? 'high' : 'medium'),
+      productName: entry.productName || '',
+      retailer: entry.retailer || '',
+      productUrl: entry.productUrl || '',
+      locationLabel: entry.locationLabel || '',
+      fetchedAt: entry.fetchedAt || null,
+      expiresAt: entry.expiresAt || null,
       updatedAt: entry.updatedAt || null,
     });
   }
@@ -47,6 +70,10 @@ export const calculateIngredientCost = (
   if (candidates.length === 0) {
     return {
       priceAvailable: false,
+      priceStatus: 'unavailable',
+      isManualOverride: false,
+      isEstimate: false,
+      isStale: false,
       reason: 'missing_price',
       estimatedCost: null,
       currency: null,
@@ -58,6 +85,10 @@ export const calculateIngredientCost = (
   if (!compatible) {
     return {
       priceAvailable: false,
+      priceStatus: 'unavailable',
+      isManualOverride: false,
+      isEstimate: false,
+      isStale: false,
       reason: 'incompatible_unit',
       estimatedCost: null,
       currency: candidates[0].currency,
@@ -68,6 +99,9 @@ export const calculateIngredientCost = (
         basisUnit: candidates[0].basisUnit,
         currency: candidates[0].currency,
         source: candidates[0].source,
+        priceType: candidates[0].priceType,
+        isManualOverride: candidates[0].isManualOverride,
+        isEstimate: candidates[0].isEstimate,
       },
     };
   }
@@ -76,6 +110,10 @@ export const calculateIngredientCost = (
   if (convertedQty === null || compatible.basisQuantity <= 0) {
     return {
       priceAvailable: false,
+      priceStatus: 'unavailable',
+      isManualOverride: false,
+      isEstimate: false,
+      isStale: false,
       reason: 'incompatible_unit',
       estimatedCost: null,
       currency: compatible.currency,
@@ -88,6 +126,12 @@ export const calculateIngredientCost = (
 
   return {
     priceAvailable: true,
+    priceStatus: compatible.priceType,
+    isManualOverride: compatible.isManualOverride,
+    isEstimate: compatible.isEstimate,
+    isStale: compatible.isStale,
+    staleReason: compatible.staleReason || '',
+    reliability: compatible.reliability,
     reason: null,
     estimatedCost,
     currency: compatible.currency,
@@ -98,7 +142,18 @@ export const calculateIngredientCost = (
       basisUnit: compatible.basisUnit,
       currency: compatible.currency,
       source: compatible.source,
-      updatedAt: compatible.updatedAt,
+      priceType: compatible.priceType,
+      isManualOverride: compatible.isManualOverride,
+      isEstimate: compatible.isEstimate,
+      isStale: compatible.isStale,
+      staleReason: compatible.staleReason || '',
+      reliability: compatible.reliability,
+      productName: compatible.productName || '',
+      retailer: compatible.retailer || '',
+      productUrl: compatible.productUrl || '',
+      locationLabel: compatible.locationLabel || '',
+      fetchedAt: compatible.fetchedAt || null,
+      updatedAt: compatible.updatedAt || null,
     },
   };
 };
@@ -151,13 +206,30 @@ export const calculateRecipeCost = ({
   const currencies = [...totalsByCurrency.keys()];
   const primaryCurrency = currencies[0] || defaultCurrency;
   const totalEstimatedCost = roundCurrency(totalsByCurrency.get(primaryCurrency) || 0);
+  const safeTargetServings = Math.max(1, Number(targetServings) || 1);
+  const costPerServing = roundCurrency(totalEstimatedCost / safeTargetServings);
+
+  const overrideCount = items.filter(
+    (item) => item.priceAvailable && item.priceStatus === 'manual_override'
+  ).length;
+  const liveCount = items.filter(
+    (item) => item.priceAvailable && item.priceStatus === 'live_market'
+  ).length;
+  const estimateCount = items.filter(
+    (item) => item.priceAvailable && item.priceStatus === 'regional_estimate'
+  ).length;
 
   return {
     currency: primaryCurrency,
     totalEstimatedCost,
+    costPerServing,
+    servings: safeTargetServings,
     totalsByCurrency: Object.fromEntries(totalsByCurrency.entries()),
     hasMixedCurrencies: currencies.length > 1,
     pricedCount,
+    overrideCount,
+    liveCount,
+    estimateCount,
     totalIngredientsCount: ingredients.length,
     missingPriceCount: missingPriceIngredients.length,
     missingPriceIngredients,
@@ -173,6 +245,8 @@ export const calculateGroceryListCost = ({
 }) => {
   let pendingCost = 0;
   let purchasedCost = 0;
+  let manualOverrideCost = 0;
+  let automaticEstimatedCost = 0;
   let pricedItemsCount = 0;
   const missingPriceItems = [];
   const currenciesObserved = new Set();
@@ -193,6 +267,13 @@ export const calculateGroceryListCost = ({
     if (pricing.priceAvailable) {
       pricedItemsCount += 1;
       currenciesObserved.add(pricing.currency);
+      if (pricing.isManualOverride) {
+        manualOverrideCost = roundCurrency(manualOverrideCost + pricing.estimatedCost);
+      } else {
+        automaticEstimatedCost = roundCurrency(
+          automaticEstimatedCost + pricing.estimatedCost
+        );
+      }
       if (item.status === 'purchased') {
         purchasedCost = roundCurrency(purchasedCost + pricing.estimatedCost);
       } else {
@@ -225,6 +306,8 @@ export const calculateGroceryListCost = ({
       pendingCost,
       purchasedCost,
       totalShoppingCost,
+      manualOverrideCost,
+      automaticEstimatedCost,
       pricedItemsCount,
       totalItemsCount: items.length,
       missingPriceCount: missingPriceItems.length,
@@ -238,6 +321,10 @@ export const calculateBudgetSummary = ({ budget, costSummary }) => {
   if (!budget) return null;
 
   const estimatedSpending = roundCurrency(costSummary?.totalShoppingCost || 0);
+  const actualOverrideSpending = roundCurrency(costSummary?.manualOverrideCost || 0);
+  const automaticEstimatedSpending = roundCurrency(
+    costSummary?.automaticEstimatedCost || 0
+  );
   const pendingSpending = roundCurrency(costSummary?.pendingCost || 0);
   const purchasedSpending = roundCurrency(costSummary?.purchasedCost || 0);
   const amount = roundCurrency(budget.amount || 0);
@@ -258,6 +345,8 @@ export const calculateBudgetSummary = ({ budget, costSummary }) => {
     amount,
     currency: budget.currency || 'INR',
     estimatedSpending,
+    actualOverrideSpending,
+    automaticEstimatedSpending,
     pendingSpending,
     purchasedSpending,
     remainingBudget,
@@ -267,5 +356,180 @@ export const calculateBudgetSummary = ({ budget, costSummary }) => {
     hasMissingPrices: Boolean(costSummary?.missingPriceCount > 0),
     missingPriceCount: costSummary?.missingPriceCount || 0,
     updatedAt: budget.updatedAt || null,
+  };
+};
+
+export const calculateRecipeShoppingList = ({
+  ingredients = [],
+  baseServings = 1,
+  targetServings = baseServings,
+  priceMap = new Map(),
+  pantryByName = new Map(),
+  defaultCurrency = 'INR',
+}) => {
+  const factor = calculateScaleFactor(baseServings, targetServings);
+  const buckets = new Map();
+
+  for (const ing of ingredients) {
+    const rawName = String(ing.name || '').trim();
+    const normName = normalizeIngredientName(rawName);
+    const unitInfo = normalizeUnit(ing.unit || '');
+    const scaledQty = roundQuantity((Number(ing.quantity) || 0) * factor);
+    const key = `${normName}__${unitInfo.group}`;
+
+    if (!buckets.has(key)) {
+      buckets.set(key, {
+        name: rawName,
+        normalizedName: normName,
+        unitInfo,
+        displayUnit: unitInfo.canonical || ing.unit || '',
+        baseTotal: scaledQty * unitInfo.toBase,
+      });
+    } else {
+      const existing = buckets.get(key);
+      existing.baseTotal += scaledQty * unitInfo.toBase;
+    }
+  }
+
+  const items = [];
+  const missingPriceIngredients = [];
+  const fullTotalsByCurrency = new Map();
+  const shoppingTotalsByCurrency = new Map();
+  let pricedCount = 0;
+  let coveredByPantryCount = 0;
+  let toBuyItemsCount = 0;
+
+  for (const bucket of buckets.values()) {
+    const displayUnitInfo = bucket.unitInfo;
+    const requiredQuantity = computeQuantityInUnit(bucket.baseTotal, displayUnitInfo);
+    const displayUnit = bucket.displayUnit;
+
+    const pantryCandidates = pantryByName.get(bucket.normalizedName) || [];
+    const compatiblePantry = pantryCandidates.filter(
+      (p) => p.unitInfo.group === displayUnitInfo.group
+    );
+    const incompatiblePantry = pantryCandidates.filter(
+      (p) => p.unitInfo.group !== displayUnitInfo.group
+    );
+
+    let pantryBase = 0;
+    for (const p of compatiblePantry) {
+      pantryBase += (Number(p.quantity) || 0) * p.unitInfo.toBase;
+    }
+
+    const availableInPantry = computeQuantityInUnit(pantryBase, displayUnitInfo);
+    const missingBase = Math.max(0, bucket.baseTotal - pantryBase);
+    const toBuyQuantity = computeQuantityInUnit(missingBase, displayUnitInfo);
+    const coveredByPantry = missingBase <= 0 && pantryBase > 0;
+
+    if (coveredByPantry) {
+      coveredByPantryCount += 1;
+    }
+    if (toBuyQuantity > 0) {
+      toBuyItemsCount += 1;
+    }
+
+    const fullPricing = calculateIngredientCost(
+      {
+        name: bucket.name,
+        normalizedName: bucket.normalizedName,
+        quantity: requiredQuantity,
+        unit: displayUnit,
+      },
+      priceMap
+    );
+
+    const buyPricing = calculateIngredientCost(
+      {
+        name: bucket.name,
+        normalizedName: bucket.normalizedName,
+        quantity: toBuyQuantity,
+        unit: displayUnit,
+      },
+      priceMap
+    );
+
+    if (fullPricing.priceAvailable) {
+      pricedCount += 1;
+      const cur = fullPricing.currency || defaultCurrency;
+      fullTotalsByCurrency.set(
+        cur,
+        roundCurrency((fullTotalsByCurrency.get(cur) || 0) + fullPricing.estimatedCost)
+      );
+      shoppingTotalsByCurrency.set(
+        cur,
+        roundCurrency(
+          (shoppingTotalsByCurrency.get(cur) || 0) + (buyPricing.estimatedCost || 0)
+        )
+      );
+    } else {
+      missingPriceIngredients.push({
+        name: bucket.name,
+        quantity: requiredQuantity,
+        toBuyQuantity,
+        unit: displayUnit,
+        reason: fullPricing.reason,
+      });
+    }
+
+    items.push({
+      name: bucket.name,
+      normalizedName: bucket.normalizedName,
+      requiredQuantity,
+      availableInPantry,
+      toBuyQuantity,
+      unit: displayUnit,
+      unitGroup: displayUnitInfo.group,
+      coveredByPantry,
+      pantryUnitMismatch:
+        compatiblePantry.length === 0 && incompatiblePantry.length > 0,
+      pantryMismatchNote:
+        compatiblePantry.length === 0 && incompatiblePantry.length > 0
+          ? `Pantry tracks this in ${incompatiblePantry.map((p) => p.unit || 'units').join(', ')}`
+          : '',
+      priceAvailable: fullPricing.priceAvailable,
+      priceStatus: fullPricing.priceStatus,
+      isManualOverride: fullPricing.isManualOverride,
+      isEstimate: fullPricing.isEstimate,
+      isStale: fullPricing.isStale,
+      staleReason: fullPricing.staleReason || '',
+      reliability: fullPricing.reliability || null,
+      priceReason: fullPricing.reason,
+      currency: fullPricing.currency,
+      fullRecipeCost: fullPricing.priceAvailable ? fullPricing.estimatedCost : null,
+      estimatedShoppingCost: buyPricing.priceAvailable
+        ? buyPricing.estimatedCost
+        : null,
+      priceEntry: fullPricing.priceEntry,
+    });
+  }
+
+  const currencies = [...fullTotalsByCurrency.keys()];
+  const primaryCurrency = currencies[0] || defaultCurrency;
+  const totalRecipeCost = roundCurrency(fullTotalsByCurrency.get(primaryCurrency) || 0);
+  const totalShoppingCost = roundCurrency(
+    shoppingTotalsByCurrency.get(primaryCurrency) || 0
+  );
+  const safeServings = Math.max(1, Number(targetServings) || 1);
+
+  return {
+    items,
+    summary: {
+      currency: primaryCurrency,
+      totalRecipeCost,
+      totalShoppingCost,
+      costPerServing: roundCurrency(totalRecipeCost / safeServings),
+      shoppingCostPerServing: roundCurrency(totalShoppingCost / safeServings),
+      totalsByCurrency: Object.fromEntries(fullTotalsByCurrency.entries()),
+      shoppingTotalsByCurrency: Object.fromEntries(shoppingTotalsByCurrency.entries()),
+      hasMixedCurrencies: currencies.length > 1,
+      totalItemsCount: items.length,
+      toBuyItemsCount,
+      coveredByPantryCount,
+      pricedCount,
+      missingPriceCount: missingPriceIngredients.length,
+      missingPriceIngredients,
+      fetchedAt: new Date().toISOString(),
+    },
   };
 };

@@ -1,14 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import RecipeForm from '../components/RecipeForm';
 import {
+  createIngredientPrice,
   createRecipe,
+  estimatePlanCost,
   fetchMyHouseholds,
   generateAiMealPlan,
   saveGeneratedMealToHousehold,
+  updateIngredientPrice,
 } from '../services/api';
-import { MEAL_TYPES, MEAL_TYPE_LABELS } from '../utils/mealUtils';
+import {
+  formatCurrency,
+  MEAL_TYPES,
+  MEAL_TYPE_LABELS,
+  SUPPORTED_CURRENCIES,
+} from '../utils/mealUtils';
 
 export default function AiMealPlannerPage() {
   const [prompt, setPrompt] = useState('');
@@ -19,7 +27,23 @@ export default function AiMealPlannerPage() {
 
   const [aiResult, setAiResult] = useState(null);
   const [draftPlan, setDraftPlan] = useState(null);
+  const [planCostData, setPlanCostData] = useState(null);
+  const [estimatingCosts, setEstimatingCosts] = useState(false);
   const [editing, setEditing] = useState(false);
+
+  // Inline live price editor state inside generated plan / alternatives
+  const [editingPriceKey, setEditingPriceKey] = useState('');
+  const [inlinePriceForm, setInlinePriceForm] = useState({
+    priceId: '',
+    name: '',
+    priceAmount: '',
+    basisQuantity: '1',
+    basisUnit: '',
+    currency: 'INR',
+    source: 'local market',
+  });
+  const [savingInlinePrice, setSavingInlinePrice] = useState(false);
+  const [inlinePriceError, setInlinePriceError] = useState('');
 
   const [households, setHouseholds] = useState([]);
   const [saveForm, setSaveForm] = useState({
@@ -57,14 +81,54 @@ export default function AiMealPlannerPage() {
     };
   }, []);
 
-  const buildRequestPayload = (overridePrompt) => ({
-    prompt: (overridePrompt ?? prompt).trim(),
-  });
+  const refreshPlanCosts = useCallback(
+    async (householdId, plan) => {
+      if (!householdId || !plan?.recipe) {
+        setPlanCostData(null);
+        return;
+      }
+      setEstimatingCosts(true);
+      try {
+        const estimated = await estimatePlanCost(householdId, {
+          recipe: {
+            servings: plan.recipe.servings,
+            ingredients: plan.recipe.ingredients || [],
+          },
+          alternatives: (plan.alternatives || []).map((alt) => ({
+            title: alt.title,
+            ingredients: alt.ingredients || [],
+          })),
+        });
+        setPlanCostData(estimated);
+      } catch {
+        // Non-blocking fallback
+      } finally {
+        setEstimatingCosts(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (saveForm.householdId && draftPlan?.recipe) {
+      refreshPlanCosts(saveForm.householdId, draftPlan);
+    }
+  }, [saveForm.householdId, draftPlan, refreshPlanCosts]);
+
+  const buildRequestPayload = (overridePrompt, overrideHouseholdId) => {
+    const targetHh = overrideHouseholdId ?? saveForm.householdId;
+    return {
+      prompt: (overridePrompt ?? prompt).trim(),
+      ...(targetHh ? { householdId: targetHh } : {}),
+    };
+  };
 
   const runGeneration = async (payload) => {
     setGenerating(true);
     setError('');
     setLastPayload(payload);
+    setEditingPriceKey('');
+    setInlinePriceError('');
     setSaveState({
       saving: false,
       error: '',
@@ -76,11 +140,21 @@ export default function AiMealPlannerPage() {
     try {
       const data = await generateAiMealPlan(payload);
       setAiResult(data);
-      setDraftPlan({
+      const nextDraft = {
         recipe: data.mealPlan.recipe,
         notes: data.mealPlan.notes || '',
         alternatives: data.mealPlan.alternatives || [],
-      });
+      };
+      setDraftPlan(nextDraft);
+      if (data.pricing || data.shoppingList || data.alternativesPricing) {
+        setPlanCostData({
+          pricing: data.pricing || null,
+          shoppingList: data.shoppingList || null,
+          alternativesPricing: data.alternativesPricing || [],
+        });
+      } else {
+        setPlanCostData(null);
+      }
       setEditing(false);
 
       const suggestedSlot = MEAL_TYPES.includes(data.mealPlan.recipe.category)
@@ -94,6 +168,61 @@ export default function AiMealPlannerPage() {
       setError(err.message || 'Unable to generate meal plan.');
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const openInlinePriceEditor = (key, ingredient, existingPriceEntry = null) => {
+    const hasHouseholdDocId =
+      existingPriceEntry?.id &&
+      existingPriceEntry.priceType !== 'regional_estimate' &&
+      !String(existingPriceEntry.id).startsWith('regional_') &&
+      !String(existingPriceEntry.id).startsWith('live_');
+    setEditingPriceKey(key);
+    setInlinePriceError('');
+    setInlinePriceForm({
+      priceId: hasHouseholdDocId ? existingPriceEntry.id : '',
+      name: ingredient.name,
+      priceAmount: existingPriceEntry ? String(existingPriceEntry.priceAmount) : '',
+      basisQuantity: existingPriceEntry
+        ? String(existingPriceEntry.basisQuantity)
+        : String(ingredient.quantity || ingredient.requiredQuantity || 1),
+      basisUnit: existingPriceEntry
+        ? existingPriceEntry.basisUnit
+        : ingredient.unit || '',
+      currency: existingPriceEntry?.currency || 'INR',
+      source: 'Household manual override',
+    });
+  };
+
+  const handleSaveInlinePrice = async (event) => {
+    event.preventDefault();
+    if (!saveForm.householdId) return;
+    setSavingInlinePrice(true);
+    setInlinePriceError('');
+    try {
+      const payload = {
+        name: inlinePriceForm.name,
+        priceAmount: Number(inlinePriceForm.priceAmount),
+        basisQuantity: Number(inlinePriceForm.basisQuantity),
+        basisUnit: inlinePriceForm.basisUnit.trim(),
+        currency: inlinePriceForm.currency,
+        source: inlinePriceForm.source.trim() || 'user-entered',
+      };
+      if (inlinePriceForm.priceId) {
+        await updateIngredientPrice(
+          saveForm.householdId,
+          inlinePriceForm.priceId,
+          payload
+        );
+      } else {
+        await createIngredientPrice(saveForm.householdId, payload);
+      }
+      setEditingPriceKey('');
+      await refreshPlanCosts(saveForm.householdId, draftPlan);
+    } catch (err) {
+      setInlinePriceError(err.message || 'Unable to save ingredient price.');
+    } finally {
+      setSavingInlinePrice(false);
     }
   };
 
@@ -380,7 +509,7 @@ export default function AiMealPlannerPage() {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-sm">
+                  <div className="grid grid-cols-2 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-sm sm:grid-cols-5">
                     <div>
                       <p className="text-xs text-slate-500">Prep Time</p>
                       <p className="font-semibold text-slate-900">
@@ -399,38 +528,327 @@ export default function AiMealPlannerPage() {
                         {draftPlan.recipe.servings} people
                       </p>
                     </div>
+                    <div>
+                      <p className="text-xs text-slate-500">Est. Full Recipe Cost</p>
+                      <p className="font-mono font-semibold text-slate-900">
+                        {planCostData?.pricing
+                          ? formatCurrency(
+                              planCostData.pricing.totalEstimatedCost,
+                              planCostData.pricing.currency
+                            )
+                          : saveForm.householdId
+                            ? '...'
+                            : 'Select household'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500">Est. Shopping (To Buy)</p>
+                      <p className="font-mono font-bold text-emerald-700">
+                        {planCostData?.shoppingList?.summary
+                          ? formatCurrency(
+                              planCostData.shoppingList.summary.totalShoppingCost,
+                              planCostData.shoppingList.summary.currency
+                            )
+                          : saveForm.householdId
+                            ? '...'
+                            : 'Select household'}
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="grid gap-6 md:grid-cols-2">
-                    <div>
+                  {households.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-slate-600">Pricing Household:</span>
+                        <select
+                          value={saveForm.householdId}
+                          onChange={(e) =>
+                            setSaveForm((prev) => ({
+                              ...prev,
+                              householdId: e.target.value,
+                            }))
+                          }
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                        >
+                          {households.map((hh) => (
+                            <option key={hh.id} value={hh.id}>
+                              {hh.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={estimatingCosts}
+                          onClick={() =>
+                            refreshPlanCosts(saveForm.householdId, draftPlan)
+                          }
+                          className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                        >
+                          {estimatingCosts ? 'Updating...' : 'Refresh Live Prices'}
+                        </button>
+                      </div>
+
+                      {planCostData?.pricing && (
+                        <span className="text-slate-600">
+                          {planCostData.pricing.pricedCount} /{' '}
+                          {planCostData.pricing.totalIngredientsCount} ingredients priced
+                          {planCostData.pricing.missingPriceCount > 0 && (
+                            <>
+                              {' '}
+                              &middot;{' '}
+                              <Link
+                                to={`/households/${saveForm.householdId}/pantry`}
+                                className="font-medium text-amber-700 underline"
+                              >
+                                {planCostData.pricing.missingPriceCount} unpriced
+                              </Link>
+                            </>
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {inlinePriceError && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+                    >
+                      {inlinePriceError}
+                    </div>
+                  )}
+
+                  {/* Separated Spacious Ingredients + Estimated Prices Section */}
+                  <div className="space-y-3 border-t border-slate-200 pt-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-semibold text-slate-900">
-                        Ingredients
+                        Required Ingredients &amp; Estimated Pricing
                       </h3>
-                      <ul className="mt-3 divide-y divide-slate-100 text-sm">
-                        {draftPlan.recipe.ingredients.map((item, idx) => (
-                          <li
-                            key={`${item.name}-${idx}`}
-                            className="flex items-center justify-between py-2"
-                          >
-                            <span className="text-slate-800">{item.name}</span>
-                            <span className="font-mono text-slate-600">
-                              {item.quantity} {item.unit}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
+                      {planCostData?.pricing && (
+                        <span className="font-mono text-sm font-semibold text-slate-900">
+                          Full Cost:{' '}
+                          {formatCurrency(
+                            planCostData.pricing.totalEstimatedCost,
+                            planCostData.pricing.currency
+                          )}
+                        </span>
+                      )}
                     </div>
 
-                    <div>
-                      <h3 className="text-base font-semibold text-slate-900">
-                        Instructions
-                      </h3>
-                      <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700">
-                        {draftPlan.recipe.instructions.map((step, idx) => (
-                          <li key={idx}>{step}</li>
-                        ))}
-                      </ol>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-sm">
+                        <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
+                          <tr>
+                            <th className="py-2 pr-4">Ingredient</th>
+                            <th className="py-2 px-3 text-right">Qty</th>
+                            {saveForm.householdId && (
+                              <>
+                                <th className="py-2 px-3 text-right">In Pantry</th>
+                                <th className="py-2 px-3 text-right">Live Rate</th>
+                                <th className="py-2 pl-3 text-right">Est. Price</th>
+                              </>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {draftPlan.recipe.ingredients.map((item, idx) => {
+                            const pricedItem = planCostData?.pricing?.items?.[idx];
+                            const shoppingItem = (
+                              planCostData?.shoppingList?.items || []
+                            ).find(
+                              (s) =>
+                                s.name.toLowerCase() === item.name.toLowerCase()
+                            );
+                            const rowKey = `main-${idx}`;
+                            const isEditingPrice = editingPriceKey === rowKey;
+
+                            return (
+                              <tr key={`${item.name}-${idx}`} className="align-top">
+                                <td className="py-2.5 pr-4">
+                                  <span className="font-medium text-slate-800">
+                                    {item.name}
+                                  </span>
+                                  {isEditingPrice && saveForm.householdId && (
+                                    <form
+                                      onSubmit={handleSaveInlinePrice}
+                                      className="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs"
+                                    >
+                                      <div>
+                                        <label className="block text-[10px] text-slate-500">
+                                          Price
+                                        </label>
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          min="0"
+                                          required
+                                          value={inlinePriceForm.priceAmount}
+                                          onChange={(e) =>
+                                            setInlinePriceForm((prev) => ({
+                                              ...prev,
+                                              priceAmount: e.target.value,
+                                            }))
+                                          }
+                                          className="w-20 rounded border border-slate-300 bg-white px-2 py-1"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] text-slate-500">
+                                          Per Qty
+                                        </label>
+                                        <input
+                                          type="number"
+                                          step="any"
+                                          min="0.001"
+                                          required
+                                          value={inlinePriceForm.basisQuantity}
+                                          onChange={(e) =>
+                                            setInlinePriceForm((prev) => ({
+                                              ...prev,
+                                              basisQuantity: e.target.value,
+                                            }))
+                                          }
+                                          className="w-16 rounded border border-slate-300 bg-white px-2 py-1"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] text-slate-500">
+                                          Unit
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={inlinePriceForm.basisUnit}
+                                          onChange={(e) =>
+                                            setInlinePriceForm((prev) => ({
+                                              ...prev,
+                                              basisUnit: e.target.value,
+                                            }))
+                                          }
+                                          className="w-16 rounded border border-slate-300 bg-white px-2 py-1"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] text-slate-500">
+                                          Currency
+                                        </label>
+                                        <select
+                                          value={inlinePriceForm.currency}
+                                          onChange={(e) =>
+                                            setInlinePriceForm((prev) => ({
+                                              ...prev,
+                                              currency: e.target.value,
+                                            }))
+                                          }
+                                          className="rounded border border-slate-300 bg-white px-1.5 py-1"
+                                        >
+                                          {SUPPORTED_CURRENCIES.map((cur) => (
+                                            <option key={cur} value={cur}>
+                                              {cur}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      <button
+                                        type="submit"
+                                        disabled={savingInlinePrice}
+                                        className="rounded bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-800 cursor-pointer"
+                                      >
+                                        {savingInlinePrice ? 'Saving...' : 'Save'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingPriceKey('')}
+                                        className="text-slate-600 underline cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </form>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono text-slate-700">
+                                  {item.quantity} {item.unit}
+                                </td>
+                                {saveForm.householdId && (
+                                  <>
+                                    <td className="py-2.5 px-3 text-right font-mono text-emerald-700">
+                                      {shoppingItem?.availableInPantry > 0
+                                        ? `${shoppingItem.availableInPantry} ${shoppingItem.unit}`
+                                        : '0'}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-right text-xs">
+                                      {pricedItem?.priceEntry ? (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            openInlinePriceEditor(
+                                              rowKey,
+                                              item,
+                                              pricedItem.priceEntry
+                                            )
+                                          }
+                                          className="font-mono text-slate-600 underline hover:text-slate-900 cursor-pointer"
+                                        >
+                                          {formatCurrency(
+                                            pricedItem.priceEntry.priceAmount,
+                                            pricedItem.priceEntry.currency
+                                          )}
+                                          /{pricedItem.priceEntry.basisQuantity}
+                                          {pricedItem.priceEntry.basisUnit || 'u'}
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            openInlinePriceEditor(rowKey, item)
+                                          }
+                                          className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 cursor-pointer"
+                                        >
+                                          + Set price
+                                        </button>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 pl-3 text-right font-mono text-sm">
+                                      {pricedItem?.priceAvailable ? (
+                                        <span className="font-semibold text-slate-900">
+                                          {formatCurrency(
+                                            pricedItem.estimatedCost,
+                                            pricedItem.currency
+                                          )}
+                                        </span>
+                                      ) : (
+                                        <span className="font-sans text-xs text-amber-700">
+                                          No price
+                                        </span>
+                                      )}
+                                    </td>
+                                  </>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
                     </div>
+                  </div>
+
+                  {/* Separated Spacious Cooking Instructions Section */}
+                  <div className="space-y-3 border-t border-slate-200 pt-5">
+                    <h3 className="text-base font-semibold text-slate-900">
+                      Cooking Instructions
+                    </h3>
+                    <ol className="space-y-2.5">
+                      {draftPlan.recipe.instructions.map((step, idx) => (
+                        <li
+                          key={idx}
+                          className="flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 text-sm text-slate-800"
+                        >
+                          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-bold text-white">
+                            {idx + 1}
+                          </span>
+                          <span className="pt-0.5 leading-relaxed">{step}</span>
+                        </li>
+                      ))}
+                    </ol>
                   </div>
 
                   {draftPlan.notes && (
@@ -448,38 +866,242 @@ export default function AiMealPlannerPage() {
                 </section>
 
                 {draftPlan.alternatives.length > 0 && (
-                  <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-                    <h3 className="text-base font-semibold text-slate-900">
-                      Alternative Suggestions
-                    </h3>
-                    <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                      {draftPlan.alternatives.map((alt, idx) => (
-                        <div
-                          key={`${alt.title}-${idx}`}
-                          className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3"
-                        >
-                          <div>
-                            <p className="font-semibold text-slate-900 text-sm">
-                              {alt.title}
-                            </p>
-                            <p className="mt-1 text-xs text-slate-600">
-                              {alt.reason}
-                            </p>
-                            {alt.substitutionSummary && (
-                              <p className="mt-1.5 text-xs text-slate-500">
-                                {alt.substitutionSummary}
-                              </p>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleTryAlternative(alt.title)}
-                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+                    <div>
+                      <h3 className="text-base font-semibold text-slate-900">
+                        Alternative Suggestions &amp; Cost Comparison
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Estimated costs below are calculated deterministically from your household price book.
+                      </p>
+                    </div>
+
+                    <div className="grid gap-4 lg:grid-cols-3">
+                      {draftPlan.alternatives.map((alt, idx) => {
+                        const altCost = planCostData?.alternativesPricing?.[idx];
+                        const altPricing = altCost?.pricing;
+                        const altShopping = altCost?.shoppingList?.summary;
+                        const altIngredients = alt.ingredients || [];
+
+                        return (
+                          <div
+                            key={`${alt.title}-${idx}`}
+                            className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3"
                           >
-                            Generate This Alternative
-                          </button>
-                        </div>
-                      ))}
+                            <div className="space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <p className="font-semibold text-slate-900 text-sm">
+                                  {alt.title}
+                                </p>
+                                {altPricing && altCost?.hasIngredients && (
+                                  <span className="shrink-0 rounded-full bg-slate-900 px-2.5 py-0.5 font-mono text-xs font-bold text-white">
+                                    {formatCurrency(
+                                      altPricing.totalEstimatedCost,
+                                      altPricing.currency
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+
+                              <p className="text-xs text-slate-600">{alt.reason}</p>
+
+                              {alt.substitutionSummary && (
+                                <p className="text-xs text-slate-500">
+                                  {alt.substitutionSummary}
+                                </p>
+                              )}
+
+                              {altCost?.hasIngredients && altPricing && (
+                                <div className="rounded-md border border-slate-200 bg-white p-2.5 text-xs space-y-1">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-slate-500">Est. Full Cost:</span>
+                                    <span className="font-mono font-semibold text-slate-900">
+                                      {formatCurrency(
+                                        altPricing.totalEstimatedCost,
+                                        altPricing.currency
+                                      )}
+                                    </span>
+                                  </div>
+                                  {altShopping && (
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-slate-500">
+                                        To Buy (After Pantry):
+                                      </span>
+                                      <span className="font-mono font-semibold text-emerald-700">
+                                        {formatCurrency(
+                                          altShopping.totalShoppingCost,
+                                          altShopping.currency
+                                        )}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {altCost.savingsVsMain !== null && (
+                                    <div className="flex items-center justify-between border-t border-slate-100 pt-1">
+                                      <span className="text-slate-500">Vs Main Dish:</span>
+                                      <span
+                                        className={`font-mono font-bold ${
+                                          altCost.savingsVsMain > 0
+                                            ? 'text-emerald-700'
+                                            : altCost.savingsVsMain < 0
+                                              ? 'text-rose-700'
+                                              : 'text-slate-700'
+                                        }`}
+                                      >
+                                        {altCost.savingsVsMain > 0
+                                          ? `Save ${formatCurrency(
+                                              altCost.savingsVsMain,
+                                              altPricing.currency
+                                            )}`
+                                          : altCost.savingsVsMain < 0
+                                            ? `+${formatCurrency(
+                                                Math.abs(altCost.savingsVsMain),
+                                                altPricing.currency
+                                              )} more`
+                                            : 'Same priced cost'}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {altIngredients.length > 0 && (
+                                <div className="space-y-1 pt-1">
+                                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                                    Ingredients &amp; Prices
+                                  </p>
+                                  <ul className="divide-y divide-slate-200 rounded border border-slate-200 bg-white px-2.5 text-xs">
+                                    {altIngredients.map((ing, ingIdx) => {
+                                      const pricedAltIng =
+                                        altPricing?.items?.[ingIdx];
+                                      const altKey = `alt-${idx}-${ingIdx}`;
+                                      return (
+                                        <li key={ingIdx} className="py-1.5 space-y-1">
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="text-slate-800 truncate">
+                                              {ing.name}{' '}
+                                              <span className="font-mono text-slate-500">
+                                                ({ing.quantity} {ing.unit})
+                                              </span>
+                                            </span>
+                                            {saveForm.householdId ? (
+                                              pricedAltIng?.priceAvailable ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    openInlinePriceEditor(
+                                                      altKey,
+                                                      ing,
+                                                      pricedAltIng.priceEntry
+                                                    )
+                                                  }
+                                                  className="shrink-0 font-mono font-semibold text-slate-900 underline cursor-pointer"
+                                                >
+                                                  {formatCurrency(
+                                                    pricedAltIng.estimatedCost,
+                                                    pricedAltIng.currency
+                                                  )}
+                                                </button>
+                                              ) : (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    openInlinePriceEditor(altKey, ing)
+                                                  }
+                                                  className="shrink-0 text-[11px] font-medium text-amber-700 underline cursor-pointer"
+                                                >
+                                                  + Set price
+                                                </button>
+                                              )
+                                            ) : (
+                                              <span className="text-[11px] text-slate-400">
+                                                —
+                                              </span>
+                                            )}
+                                          </div>
+
+                                          {editingPriceKey === altKey &&
+                                            saveForm.householdId && (
+                                              <form
+                                                onSubmit={handleSaveInlinePrice}
+                                                className="flex flex-wrap items-end gap-1.5 rounded bg-slate-50 p-1.5 text-[11px]"
+                                              >
+                                                <input
+                                                  type="number"
+                                                  step="0.01"
+                                                  min="0"
+                                                  required
+                                                  placeholder="Price"
+                                                  value={inlinePriceForm.priceAmount}
+                                                  onChange={(e) =>
+                                                    setInlinePriceForm((prev) => ({
+                                                      ...prev,
+                                                      priceAmount: e.target.value,
+                                                    }))
+                                                  }
+                                                  className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5"
+                                                />
+                                                <span>/</span>
+                                                <input
+                                                  type="number"
+                                                  step="any"
+                                                  min="0.001"
+                                                  required
+                                                  value={inlinePriceForm.basisQuantity}
+                                                  onChange={(e) =>
+                                                    setInlinePriceForm((prev) => ({
+                                                      ...prev,
+                                                      basisQuantity: e.target.value,
+                                                    }))
+                                                  }
+                                                  className="w-12 rounded border border-slate-300 bg-white px-1 py-0.5"
+                                                />
+                                                <input
+                                                  type="text"
+                                                  value={inlinePriceForm.basisUnit}
+                                                  onChange={(e) =>
+                                                    setInlinePriceForm((prev) => ({
+                                                      ...prev,
+                                                      basisUnit: e.target.value,
+                                                    }))
+                                                  }
+                                                  className="w-12 rounded border border-slate-300 bg-white px-1 py-0.5"
+                                                />
+                                                <button
+                                                  type="submit"
+                                                  disabled={savingInlinePrice}
+                                                  className="rounded bg-slate-900 px-2 py-0.5 font-medium text-white cursor-pointer"
+                                                >
+                                                  Save
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setEditingPriceKey('')
+                                                  }
+                                                  className="text-slate-500 underline cursor-pointer"
+                                                >
+                                                  X
+                                                </button>
+                                              </form>
+                                            )}
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleTryAlternative(alt.title)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            >
+                              Generate This Alternative
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   </section>
                 )}

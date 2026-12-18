@@ -116,6 +116,7 @@ export const fetchRecipes = async ({
   category = '',
   cuisine = '',
   dietaryTag = '',
+  householdId = '',
 } = {}) => {
   const params = new URLSearchParams();
   params.set('page', String(page));
@@ -124,6 +125,7 @@ export const fetchRecipes = async ({
   if (category.trim()) params.set('category', category.trim());
   if (cuisine.trim()) params.set('cuisine', cuisine.trim());
   if (dietaryTag.trim()) params.set('dietaryTag', dietaryTag.trim());
+  if (householdId) params.set('householdId', String(householdId));
 
   const payload = await apiRequest(`/recipes?${params.toString()}`);
   return payload.data;
@@ -305,6 +307,42 @@ export const fetchIngredientPrices = async (householdId, { search = '' } = {}) =
   return payload.data.prices;
 };
 
+export const fetchHouseholdPriceCatalog = async (
+  householdId,
+  { search = '' } = {}
+) => {
+  const query = search.trim()
+    ? `?search=${encodeURIComponent(search.trim())}`
+    : '';
+  const payload = await apiRequest(`/households/${householdId}/prices${query}`);
+  return payload.data;
+};
+
+export const refreshHouseholdPrices = async (householdId) => {
+  const payload = await apiRequest(`/households/${householdId}/prices/refresh`, {
+    method: 'POST',
+  });
+  return payload.data;
+};
+
+export const restoreAutomaticPrice = async (householdId, priceId) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/prices/${priceId}/restore`,
+    {
+      method: 'POST',
+    }
+  );
+  return payload.data;
+};
+
+export const updateHouseholdLocation = async (householdId, locationData) => {
+  const payload = await apiRequest(`/households/${householdId}/location`, {
+    method: 'PATCH',
+    body: locationData,
+  });
+  return payload.data;
+};
+
 export const createIngredientPrice = async (householdId, priceData) => {
   const payload = await apiRequest(`/households/${householdId}/prices`, {
     method: 'POST',
@@ -367,6 +405,17 @@ export const applyBudgetAlternative = async (householdId, body) => {
     {
       method: 'POST',
       body,
+    }
+  );
+  return payload.data;
+};
+
+export const estimatePlanCost = async (householdId, { recipe, alternatives = [] }) => {
+  const payload = await apiRequest(
+    `/households/${householdId}/ai/estimate-plan-cost`,
+    {
+      method: 'POST',
+      body: { recipe, alternatives },
     }
   );
   return payload.data;

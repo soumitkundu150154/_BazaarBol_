@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import MealPlan from '../models/MealPlan.js';
 import Recipe from '../models/Recipe.js';
-import IngredientPrice from '../models/IngredientPrice.js';
+import defaultPriceResolver from '../pricing/priceResolver.js';
 import AppError from '../utils/AppError.js';
 import { calculateScaleFactor, scaleIngredients } from '../utils/scaling.js';
 import {
@@ -84,21 +84,33 @@ export const getWeeklyMealPlans = async (req, res, next) => {
       Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate() + 6, 23, 59, 59, 999)
     );
 
-    const [mealPlans, priceEntries] = await Promise.all([
-      MealPlan.find({
-        household: req.household._id,
-        date: { $gte: start, $lte: end },
-      })
-        .populate('recipe')
-        .populate('createdBy', 'name email')
-        .sort({ date: 1, mealType: 1, createdAt: 1 }),
-      IngredientPrice.find({ household: req.household._id }),
-    ]);
+    const mealPlans = await MealPlan.find({
+      household: req.household._id,
+      date: { $gte: start, $lte: end },
+    })
+      .populate('recipe')
+      .populate('createdBy', 'name email')
+      .sort({ date: 1, mealType: 1, createdAt: 1 });
 
-    const priceMap = groupPricesByNormalizedName(priceEntries);
+    const allIngredients = [];
+    for (const entry of mealPlans) {
+      for (const ing of entry.recipe?.ingredients || []) {
+        allIngredients.push({ name: ing.name, unit: ing.unit });
+      }
+    }
+
+    const resolvedPrices = await defaultPriceResolver.resolveHouseholdPriceEntries({
+      household: req.household,
+      ingredientInputs: allIngredients,
+    });
+
+    const priceMap = groupPricesByNormalizedName(resolvedPrices.entries);
     let totalEstimatedCost = 0;
     let missingPriceMealsCount = 0;
-    let primaryCurrency = priceEntries[0]?.currency || 'INR';
+    let primaryCurrency =
+      req.household.pricingLocation?.currency ||
+      resolvedPrices.entries[0]?.currency ||
+      'INR';
 
     const sanitizedPlans = mealPlans.map((entry) => {
       const recipe =

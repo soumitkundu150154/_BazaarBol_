@@ -2,8 +2,8 @@ import mongoose from 'mongoose';
 import GroceryItem from '../models/GroceryItem.js';
 import MealPlan from '../models/MealPlan.js';
 import PantryItem from '../models/PantryItem.js';
-import IngredientPrice from '../models/IngredientPrice.js';
 import HouseholdBudget from '../models/HouseholdBudget.js';
+import defaultPriceResolver from '../pricing/priceResolver.js';
 import AppError from '../utils/AppError.js';
 import {
   buildMissingGroceryItems,
@@ -66,17 +66,31 @@ export const sanitizeGroceryItem = (item, pricing = null) => ({
 });
 
 export const buildHouseholdGroceryPayload = async (
-  householdId,
+  householdOrId,
   rawItems,
   extra = {}
 ) => {
-  const [priceEntries, budgets] = await Promise.all([
-    IngredientPrice.find({ household: householdId }),
+  const householdId = householdOrId?._id ? householdOrId._id : householdOrId;
+  const householdObj =
+    householdOrId && typeof householdOrId === 'object' && householdOrId.pricingLocation !== undefined
+      ? householdOrId
+      : { _id: householdId };
+
+  const [resolvedPrices, budgets] = await Promise.all([
+    defaultPriceResolver.resolveHouseholdPriceEntries({
+      household: householdObj,
+      ingredientInputs: (rawItems || []).map((item) => ({
+        name: item.name,
+        normalizedName: item.normalizedName,
+        unit: item.unit,
+      })),
+    }),
     HouseholdBudget.find({ household: householdId }).sort({ periodType: 1 }),
   ]);
 
-  const priceMap = groupPricesByNormalizedName(priceEntries);
-  const defaultCurrency = budgets[0]?.currency || 'INR';
+  const priceMap = groupPricesByNormalizedName(resolvedPrices.entries);
+  const defaultCurrency =
+    budgets[0]?.currency || householdObj.pricingLocation?.currency || 'INR';
   const { pricedItems, costSummary } = calculateGroceryListCost({
     items: rawItems,
     priceMap,
@@ -105,6 +119,11 @@ export const buildHouseholdGroceryPayload = async (
     },
     costSummary,
     budgetSummaries,
+    pricingMeta: {
+      locationLabel: resolvedPrices.locationLabel,
+      liveProviderConfigured: resolvedPrices.liveProviderConfigured,
+      liveProviderName: resolvedPrices.liveProviderName,
+    },
     ...extra,
   };
 };
@@ -115,7 +134,7 @@ export const getGroceryList = async (req, res, next) => {
       .populate('assignedTo', 'name email')
       .sort({ status: 1, name: 1 });
 
-    const payload = await buildHouseholdGroceryPayload(req.household._id, items);
+    const payload = await buildHouseholdGroceryPayload(req.household, items);
 
     res.status(200).json({
       status: 'ok',

@@ -81,14 +81,26 @@ export const createMealPlanAiService = ({
 
       const validated = outputParsed.data;
       const targetServings = resolvedInput.peopleCount ?? validated.recipe.servings;
-      const normalizedIngredients =
-        validated.recipe.servings !== targetServings
-          ? scaleIngredients(
-              validated.recipe.ingredients,
-              validated.recipe.servings,
-              targetServings
-            ).map(({ name, quantity, unit }) => ({ name, quantity, unit }))
-          : validated.recipe.ingredients;
+      const needsScaling = validated.recipe.servings !== targetServings;
+      const normalizedIngredients = needsScaling
+        ? scaleIngredients(
+            validated.recipe.ingredients,
+            validated.recipe.servings,
+            targetServings
+          ).map(({ name, quantity, unit }) => ({ name, quantity, unit }))
+        : validated.recipe.ingredients;
+
+      const normalizedAlternatives = (validated.alternatives || []).map((alt) => ({
+        ...alt,
+        ingredients:
+          needsScaling && Array.isArray(alt.ingredients) && alt.ingredients.length > 0
+            ? scaleIngredients(
+                alt.ingredients,
+                validated.recipe.servings,
+                targetServings
+              ).map(({ name, quantity, unit }) => ({ name, quantity, unit }))
+            : alt.ingredients || [],
+      }));
 
       return {
         mealPlan: {
@@ -97,7 +109,7 @@ export const createMealPlanAiService = ({
             ingredients: normalizedIngredients,
             servings: targetServings,
           },
-          alternatives: validated.alternatives,
+          alternatives: normalizedAlternatives,
           notes: validated.notes,
         },
         requestContext: {

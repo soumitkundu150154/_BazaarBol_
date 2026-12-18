@@ -5,9 +5,9 @@ import defaultBudgetAlternativesService, {
 } from '../ai/budgetAlternativesService.js';
 import GroceryItem from '../models/GroceryItem.js';
 import HouseholdBudget from '../models/HouseholdBudget.js';
-import IngredientPrice from '../models/IngredientPrice.js';
 import PantryItem from '../models/PantryItem.js';
 import Recipe from '../models/Recipe.js';
+import defaultPriceResolver from '../pricing/priceResolver.js';
 import AppError from '../utils/AppError.js';
 import {
   computeQuantityInUnit,
@@ -55,16 +55,15 @@ export const createSuggestBudgetAlternativesController = (
       }
 
       const { scope, recipeId, servings, periodType, preferences } = parsed.data;
-      const [budgets, priceEntries] = await Promise.all([
-        HouseholdBudget.find({ household: req.household._id }).sort({ periodType: 1 }),
-        IngredientPrice.find({ household: req.household._id }),
-      ]);
-      const priceMap = groupPricesByNormalizedName(priceEntries);
+      const budgets = await HouseholdBudget.find({
+        household: req.household._id,
+      }).sort({ periodType: 1 });
 
       const chosenBudget = periodType
         ? budgets.find((b) => b.periodType === periodType)
         : budgets.find((b) => b.periodType === 'weekly') || budgets[0] || null;
 
+      let priceMap = new Map();
       let targetItems = [];
       let recipeName = '';
       let budgetSummary = null;
@@ -79,6 +78,16 @@ export const createSuggestBudgetAlternativesController = (
         }
         recipeName = recipe.name;
         const targetServings = servings || recipe.servings;
+        const resolvedPrices = await defaultPriceResolver.resolveHouseholdPriceEntries({
+          household: req.household,
+          userId: req.user._id,
+          ingredientInputs: (recipe.ingredients || []).map((i) => ({
+            name: i.name,
+            unit: i.unit,
+          })),
+        });
+        priceMap = groupPricesByNormalizedName(resolvedPrices.entries);
+
         const recipeCost = calculateRecipeCost({
           ingredients: recipe.ingredients,
           baseServings: recipe.servings,
@@ -120,6 +129,17 @@ export const createSuggestBudgetAlternativesController = (
           );
         }
 
+        const resolvedPrices = await defaultPriceResolver.resolveHouseholdPriceEntries({
+          household: req.household,
+          userId: req.user._id,
+          ingredientInputs: groceryItems.map((g) => ({
+            name: g.name,
+            normalizedName: g.normalizedName,
+            unit: g.unit,
+          })),
+        });
+        priceMap = groupPricesByNormalizedName(resolvedPrices.entries);
+
         const { pricedItems, costSummary } = calculateGroceryListCost({
           items: groceryItems,
           priceMap,
@@ -152,6 +172,49 @@ export const createSuggestBudgetAlternativesController = (
         budgetSummary,
         preferences,
       });
+
+      // Resolve automatic regional/live prices for any suggested replacement ingredients cleanly
+      const replacementInputs = (result.suggestions || []).map((s) => ({
+        name: s.replacementIngredient,
+        unit: s.replacementUnit || '',
+      }));
+      if (replacementInputs.length > 0) {
+        const repResolved = await defaultPriceResolver.resolveHouseholdPriceEntries({
+          household: req.household,
+          userId: req.user._id,
+          ingredientInputs: replacementInputs,
+        });
+        const repMap = groupPricesByNormalizedName(repResolved.entries);
+        result.suggestions = result.suggestions.map((sug) => {
+          if (sug.savingsCalculable) return sug;
+          const repCost = calculateIngredientCost(
+            {
+              name: sug.replacementIngredient,
+              quantity: sug.replacementQuantity,
+              unit: sug.replacementUnit || '',
+            },
+            repMap
+          );
+          if (
+            repCost.priceAvailable &&
+            sug.originalEstimatedCost !== null &&
+            repCost.currency === sug.currency
+          ) {
+            return {
+              ...sug,
+              replacementEstimatedCost: repCost.estimatedCost,
+              estimatedSavings:
+                Math.round((sug.originalEstimatedCost - repCost.estimatedCost) * 100) /
+                100,
+              savingsCalculable: true,
+              savingsNote: repCost.isEstimate
+                ? 'Calculated using regional market estimate.'
+                : '',
+            };
+          }
+          return sug;
+        });
+      }
 
       res.status(200).json({
         status: 'ok',
@@ -275,7 +338,7 @@ export const applyBudgetAlternative = async (req, res, next) => {
         .sort({ status: 1, name: 1 });
 
       const groceryPayload = await buildHouseholdGroceryPayload(
-        req.household._id,
+        req.household,
         updatedItems
       );
 
@@ -334,8 +397,15 @@ export const applyBudgetAlternative = async (req, res, next) => {
     }
 
     await recipe.save();
-    const priceEntries = await IngredientPrice.find({ household: req.household._id });
-    const priceMap = groupPricesByNormalizedName(priceEntries);
+    const resolvedPrices = await defaultPriceResolver.resolveHouseholdPriceEntries({
+      household: req.household,
+      userId: req.user._id,
+      ingredientInputs: (recipe.ingredients || []).map((i) => ({
+        name: i.name,
+        unit: i.unit,
+      })),
+    });
+    const priceMap = groupPricesByNormalizedName(resolvedPrices.entries);
 
     const sanitized = sanitizeRecipe(recipe);
     sanitized.pricing = calculateRecipeCost({

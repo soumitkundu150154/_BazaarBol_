@@ -5,6 +5,7 @@ import {
   getHouseholdMembers,
   joinHousehold,
   listMyHouseholds,
+  updateHouseholdLocation,
 } from '../controllers/householdController.js';
 import { authenticate } from '../middleware/auth.js';
 import { requireHouseholdMember } from '../middleware/householdAuth.js';
@@ -27,6 +28,7 @@ router.get('/', listMyHouseholds);
 router.post('/', createHousehold);
 router.post('/join', joinHousehold);
 router.get('/:householdId', requireHouseholdMember, getHouseholdDetails);
+router.patch('/:householdId/location', requireHouseholdMember, updateHouseholdLocation);
 router.get('/:householdId/members', requireHouseholdMember, getHouseholdMembers);
 router.use('/:householdId/meal-plans', requireHouseholdMember, mealPlanRoutes);
 router.use('/:householdId/pantry', requireHouseholdMember, pantryRoutes);

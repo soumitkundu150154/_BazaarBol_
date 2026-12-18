@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { SUPPORTED_CURRENCIES } from './IngredientPrice.js';
 
 const householdMemberSchema = new mongoose.Schema(
   {
@@ -50,6 +51,42 @@ const householdSchema = new mongoose.Schema(
     members: {
       type: [householdMemberSchema],
       default: [],
+    },
+    pricingLocation: {
+      country: {
+        type: String,
+        trim: true,
+        maxlength: [80, 'Country must be at most 80 characters'],
+        default: 'India',
+      },
+      state: {
+        type: String,
+        trim: true,
+        maxlength: [80, 'State must be at most 80 characters'],
+        default: '',
+      },
+      city: {
+        type: String,
+        trim: true,
+        maxlength: [80, 'City must be at most 80 characters'],
+        default: '',
+      },
+      pincode: {
+        type: String,
+        trim: true,
+        maxlength: [20, 'PIN code must be at most 20 characters'],
+        default: '',
+      },
+      currency: {
+        type: String,
+        uppercase: true,
+        trim: true,
+        enum: {
+          values: SUPPORTED_CURRENCIES,
+          message: `Currency must be one of: ${SUPPORTED_CURRENCIES.join(', ')}`,
+        },
+        default: 'INR',
+      },
     },
   },
   {

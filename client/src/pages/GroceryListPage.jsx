@@ -9,6 +9,7 @@ import {
   fetchHouseholdDetails,
   fetchWeeklyMealPlans,
   generateGroceryList,
+  refreshHouseholdPrices,
   suggestBudgetAlternatives,
   updateGroceryItem,
 } from '../services/api';
@@ -16,6 +17,7 @@ import {
   addDaysIsoDate,
   formatCurrency,
   getMondayIsoDate,
+  getPriceStatusMeta,
   MEAL_TYPE_LABELS,
 } from '../utils/mealUtils';
 
@@ -43,6 +45,20 @@ export default function GroceryListPage() {
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [busyId, setBusyId] = useState('');
+  const [refreshingPrices, setRefreshingPrices] = useState(false);
+
+  const handleRefreshPrices = async () => {
+    setRefreshingPrices(true);
+    try {
+      await refreshHouseholdPrices(householdId);
+      const updated = await fetchGroceryList(householdId);
+      setGroceryData(updated);
+    } catch (err) {
+      setError(err.message || 'Unable to refresh live prices.');
+    } finally {
+      setRefreshingPrices(false);
+    }
+  };
 
   // AI Smart Alternatives state
   const [altPreferences, setAltPreferences] = useState('');
@@ -306,14 +322,29 @@ export default function GroceryListPage() {
                   </span>
 
                   {item.pricing?.priceAvailable ? (
-                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-800">
-                      Est. {formatCurrency(item.pricing.estimatedCost, item.pricing.currency)}
-                    </span>
+                    <>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-800">
+                        Est. {formatCurrency(item.pricing.estimatedCost, item.pricing.currency)}
+                      </span>
+                      {(() => {
+                        const badge = getPriceStatusMeta(
+                          item.pricing.priceStatus,
+                          item.pricing.isStale
+                        );
+                        return (
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${badge.className}`}
+                          >
+                            {badge.label}
+                          </span>
+                        );
+                      })()}
+                    </>
                   ) : (
                     <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-700">
                       {item.pricing?.reason === 'incompatible_unit'
                         ? 'Price unit mismatch'
-                        : 'Price unavailable'}
+                        : 'Unavailable Price'}
                     </span>
                   )}
 
@@ -354,6 +385,32 @@ export default function GroceryListPage() {
                         / {item.pricing.priceEntry.basisQuantity}{' '}
                         {item.pricing.priceEntry.basisUnit || 'unit'}
                       </strong>
+                      {item.pricing.priceEntry.source && (
+                        <> ({item.pricing.priceEntry.source})</>
+                      )}
+                      {item.pricing.priceEntry.productUrl && (
+                        <>
+                          {' · '}
+                          <a
+                            href={item.pricing.priceEntry.productUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline text-slate-700"
+                          >
+                            Listing
+                          </a>
+                        </>
+                      )}
+                      {(item.pricing.priceEntry.fetchedAt ||
+                        item.pricing.priceEntry.updatedAt) && (
+                        <>
+                          {' · '}
+                          {new Date(
+                            item.pricing.priceEntry.fetchedAt ||
+                              item.pricing.priceEntry.updatedAt
+                          ).toLocaleDateString()}
+                        </>
+                      )}
                     </span>
                   )}
                 </div>
@@ -472,15 +529,48 @@ export default function GroceryListPage() {
         {!loading && costSummary && (
           <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <h2 className="text-lg font-semibold text-slate-900">
-                Shopping Cost &amp; Budget Overview
-              </h2>
-              <Link
-                to={`/households/${householdId}`}
-                className="text-xs font-medium text-slate-700 underline"
-              >
-                Configure Budgets
-              </Link>
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">
+                  Shopping Cost &amp; Budget Overview
+                </h2>
+                {groceryData.pricingMeta?.locationLabel && (
+                  <p className="text-xs text-slate-500">
+                    Pricing region: <strong>{groceryData.pricingMeta.locationLabel}</strong>
+                    {' · '}
+                    Auto Est.:{' '}
+                    <span className="font-mono text-sky-800">
+                      {formatCurrency(
+                        costSummary.automaticEstimatedCost ?? 0,
+                        costSummary.currency
+                      )}
+                    </span>
+                    {' · '}
+                    Overrides:{' '}
+                    <span className="font-mono text-indigo-800">
+                      {formatCurrency(
+                        costSummary.manualOverrideCost ?? 0,
+                        costSummary.currency
+                      )}
+                    </span>
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={refreshingPrices}
+                  onClick={handleRefreshPrices}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                >
+                  {refreshingPrices ? 'Refreshing...' : 'Refresh Live Prices'}
+                </button>
+                <Link
+                  to={`/households/${householdId}`}
+                  className="text-xs font-medium text-slate-700 underline"
+                >
+                  Configure Budgets &amp; Location
+                </Link>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
