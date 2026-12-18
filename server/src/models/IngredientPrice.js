@@ -2,7 +2,12 @@ import mongoose from 'mongoose';
 import { normalizeIngredientName, normalizeUnit } from '../utils/ingredients.js';
 
 export const SUPPORTED_CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'BDT'];
-export const PRICE_TYPES = ['manual_override', 'live_market', 'regional_estimate'];
+export const PRICE_TYPES = [
+  'manual_override',
+  'live_market',
+  'regional_estimate',
+  'fallback_estimate',
+];
 export const PRICE_RELIABILITIES = ['high', 'medium', 'low'];
 
 const previousAutomaticSnapshotSchema = new mongoose.Schema(

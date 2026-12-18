@@ -159,6 +159,17 @@ const CUSTOM_UNIT_SINGULARS = {
   handfuls: 'handful',
   sticks: 'stick',
   leaves: 'leaf',
+  fillets: 'fillet',
+  breasts: 'breast',
+  thighs: 'thigh',
+  knobs: 'knob',
+  bulbs: 'bulb',
+  wedges: 'wedge',
+  pods: 'pod',
+  inches: 'inch',
+  medium: 'medium',
+  large: 'large',
+  small: 'small',
 };
 
 export const normalizeUnit = (unit = '') => {
@@ -409,4 +420,461 @@ export const buildMissingGroceryItems = ({ mealPlans = [], pantryItems = [] }) =
       manualReviewCount: missingItems.filter((item) => item.needsManualReview).length,
     },
   };
+};
+
+const PRICING_DESCRIPTOR_WORDS = new Set([
+  'boneless',
+  'skinless',
+  'finely',
+  'freshly',
+  'roughly',
+  'thinly',
+  'thickly',
+  'chopped',
+  'minced',
+  'diced',
+  'sliced',
+  'crushed',
+  'grated',
+  'shredded',
+  'peeled',
+  'seeded',
+  'deseeded',
+  'halved',
+  'quartered',
+  'melted',
+  'softened',
+  'cubed',
+  'warm',
+  'cold',
+  'hot',
+  'raw',
+  'cooked',
+  'boiled',
+  'roasted',
+  'toasted',
+  'ripe',
+  'large',
+  'medium',
+  'small',
+  'extra',
+  'virgin',
+  'unsalted',
+  'salted',
+  'low',
+  'fat',
+  'full',
+  'skim',
+  'organic',
+  'beaten',
+  'whisked',
+  'washed',
+  'soaked',
+  'drained',
+  'dried',
+  'fresh',
+]);
+
+const PRICING_SYNONYM_MAP = {
+  'chicken breast': 'chicken',
+  'chicken thigh': 'chicken',
+  'chicken leg': 'chicken',
+  'chicken wing': 'chicken',
+  'chicken drumstick': 'chicken',
+  'chicken fillet': 'chicken',
+  'chicken piece': 'chicken',
+  'chicken cube': 'chicken',
+  'minced chicken': 'chicken',
+  'lamb': 'mutton',
+  'goat meat': 'mutton',
+  'shrimp': 'prawn',
+  'tiger prawn': 'prawn',
+  'fish fillet': 'fish',
+  'rohu': 'fish',
+  'pomfret': 'fish',
+  'salmon': 'fish',
+  'yellow onion': 'onion',
+  'red onion': 'onion',
+  'white onion': 'onion',
+  'sweet onion': 'onion',
+  'roma tomato': 'tomato',
+  'plum tomato': 'tomato',
+  'cherry tomato': 'tomato',
+  'tomato puree': 'tomato',
+  'tomato paste': 'tomato',
+  'heavy whipping cream': 'heavy cream',
+  'whipping cream': 'heavy cream',
+  'fresh cream': 'heavy cream',
+  'dairy cream': 'heavy cream',
+  'cream': 'heavy cream',
+  'greek yogurt': 'yogurt',
+  'hung curd': 'yogurt',
+  'dahi': 'yogurt',
+  'curd': 'yogurt',
+  'cheddar cheese': 'cheese',
+  'mozzarella cheese': 'cheese',
+  'parmesan cheese': 'cheese',
+  'processed cheese': 'cheese',
+  'chilli powder': 'chili powder',
+  'red chili powder': 'chili powder',
+  'red chilli powder': 'chili powder',
+  'kashmiri chili powder': 'chili powder',
+  'kashmiri red chili powder': 'chili powder',
+  'chili flake': 'chili powder',
+  'red chili flake': 'chili powder',
+  'coriander powder': 'ground coriander',
+  'dhaniya powder': 'ground coriander',
+  'cumin seed': 'cumin',
+  'cumin powder': 'cumin',
+  'jeera': 'cumin',
+  'turmeric powder': 'turmeric',
+  'haldi': 'turmeric',
+  'whole wheat flour': 'wheat flour',
+  'wheat atta': 'wheat flour',
+  'atta': 'wheat flour',
+  'all purpose flour': 'all purpose flour',
+  'plain flour': 'all purpose flour',
+  'refined flour': 'all purpose flour',
+  'maida': 'all purpose flour',
+  'chickpea flour': 'gram flour',
+  'besan': 'gram flour',
+  'sunflower oil': 'cooking oil',
+  'refined oil': 'cooking oil',
+  'canola oil': 'cooking oil',
+  'groundnut oil': 'cooking oil',
+  'peanut oil': 'cooking oil',
+  'soybean oil': 'cooking oil',
+  'soyabean oil': 'cooking oil',
+  'white rice': 'rice',
+  'jasmine rice': 'rice',
+  'long grain rice': 'rice',
+  'brown rice': 'rice',
+  'cottage cheese': 'paneer',
+  'green chilli': 'green chili',
+  'dark soy sauce': 'soy sauce',
+  'light soy sauce': 'soy sauce',
+  'garbanzo bean': 'chickpea',
+  'dried oregano': 'oregano',
+  'black peppercorn': 'black pepper',
+  'pepper powder': 'black pepper',
+  'black pepper powder': 'black pepper',
+  'bay leaves': 'bay leaf',
+  'green cardamom': 'cardamom',
+  'cinnamon stick': 'cinnamon',
+  'fenugreek leaf': 'kasuri methi',
+  'dried fenugreek leaf': 'kasuri methi',
+  'mustard seeds': 'mustard seed',
+  'ginger garlic paste': 'ginger garlic paste',
+  'ginger root': 'ginger',
+  'garlic clove': 'garlic',
+  'lemon juice': 'lemon',
+  'lime juice': 'lemon',
+  'lime': 'lemon',
+  'caster sugar': 'sugar',
+  'granulated sugar': 'sugar',
+  'powdered sugar': 'sugar',
+  'kosher salt': 'salt',
+  'sea salt': 'salt',
+  'table salt': 'salt',
+};
+
+export const resolvePricingLookupNames = (rawName = '') => {
+  const candidates = [];
+  const pushUnique = (val) => {
+    const clean = String(val || '').trim().toLowerCase();
+    if (clean && !candidates.includes(clean)) {
+      candidates.push(clean);
+    }
+  };
+
+  const baseNorm = normalizeIngredientName(rawName);
+  pushUnique(baseNorm);
+  if (PRICING_SYNONYM_MAP[baseNorm]) {
+    pushUnique(PRICING_SYNONYM_MAP[baseNorm]);
+  }
+
+  // Keep 'ground coriander' intact and distinct from 'fresh cilantro' -> 'cilantro'
+  const words = baseNorm.split(' ').filter(Boolean);
+  if (words.length > 1 && baseNorm !== 'ground coriander') {
+    const filtered = words.filter((w) => !PRICING_DESCRIPTOR_WORDS.has(w));
+    if (filtered.length > 0) {
+      const stripped = normalizeIngredientName(filtered.join(' '));
+      pushUnique(stripped);
+      if (PRICING_SYNONYM_MAP[stripped]) {
+        pushUnique(PRICING_SYNONYM_MAP[stripped]);
+      }
+    }
+  }
+
+  return candidates;
+};
+
+// Ingredient-specific culinary densities in g/ml (NEVER uniform 1.0 across all ingredients)
+export const INGREDIENT_DENSITY_G_PER_ML = {
+  butter: 0.911,
+  ghee: 0.91,
+  'cooking oil': 0.92,
+  'vegetable oil': 0.92,
+  'olive oil': 0.915,
+  'mustard oil': 0.915,
+  'coconut oil': 0.924,
+  'heavy cream': 0.994,
+  cream: 0.994,
+  milk: 1.03,
+  yogurt: 1.03,
+  curd: 1.03,
+  'coconut milk': 1.01,
+  cheese: 0.95,
+  paneer: 1.05,
+  honey: 1.42,
+  sugar: 0.85,
+  'brown sugar': 0.8,
+  salt: 1.2,
+  'soy sauce': 1.15,
+  vinegar: 1.01,
+  'tomato ketchup': 1.15,
+  mayonnaise: 0.91,
+  'ginger garlic paste': 1.05,
+  lemon: 1.03,
+  water: 1.0,
+  turmeric: 0.52,
+  cumin: 0.48,
+  'chili powder': 0.5,
+  'ground coriander': 0.46,
+  'garam masala': 0.52,
+  'black pepper': 0.5,
+  paprika: 0.48,
+  cinnamon: 0.5,
+  cardamom: 0.45,
+  'mustard seed': 0.65,
+  fenugreek: 0.68,
+  'kasuri methi': 0.25,
+  oregano: 0.25,
+  'wheat flour': 0.55,
+  atta: 0.55,
+  'all purpose flour': 0.53,
+  'gram flour': 0.52,
+  cornstarch: 0.54,
+  oats: 0.38,
+  rice: 0.85,
+  'basmati rice': 0.82,
+  'tur dal': 0.82,
+  'toor dal': 0.82,
+  'moong dal': 0.82,
+  'urad dal': 0.82,
+  'masoor dal': 0.82,
+  'red lentil': 0.82,
+  'gram dal': 0.8,
+  chickpea: 0.8,
+  'kidney bean': 0.78,
+  garlic: 0.62,
+  ginger: 0.6,
+  onion: 0.65,
+  spinach: 0.18,
+  cilantro: 0.25,
+  mint: 0.25,
+  'green pea': 0.65,
+  peanut: 0.62,
+  cashew: 0.58,
+  almond: 0.6,
+  raisin: 0.65,
+};
+
+// Ingredient-specific piece / clove / sprig average gram weights
+export const INGREDIENT_COUNT_WEIGHT_G = {
+  onion: { piece: 110, medium: 110, small: 75, large: 160 },
+  'green onion': { piece: 15, stalk: 15, sprig: 15, bunch: 100 },
+  tomato: { piece: 95, medium: 95, small: 65, large: 140 },
+  potato: { piece: 150, medium: 150, small: 100, large: 220 },
+  garlic: { clove: 5, piece: 5, head: 45, bulb: 45 },
+  ginger: { piece: 20, inch: 15, knob: 30, slice: 5 },
+  lemon: { piece: 50, medium: 50, small: 35, large: 75, wedge: 10 },
+  'green chili': { piece: 5, medium: 5, small: 3, large: 8 },
+  'bell pepper': { piece: 150, medium: 150, small: 110, large: 200 },
+  carrot: { piece: 80, medium: 80, small: 55, large: 120 },
+  cucumber: { piece: 200, medium: 200 },
+  cauliflower: { piece: 600, head: 600, medium: 600 },
+  cabbage: { piece: 750, head: 750 },
+  egg: { piece: 55, medium: 55, large: 62, small: 48 },
+  chicken: { piece: 150, breast: 200, thigh: 140, leg: 140, wing: 70 },
+  fish: { piece: 160, fillet: 180 },
+  cilantro: { sprig: 3, bunch: 50, handful: 15, leaf: 0.5 },
+  mint: { sprig: 3, bunch: 40, leaf: 0.5, handful: 12 },
+  'curry leaf': { sprig: 2, leaf: 0.2, handful: 5 },
+  'bay leaf': { leaf: 0.5, piece: 0.5 },
+  cardamom: { piece: 0.4, pod: 0.4 },
+  clove: { piece: 0.3, clove: 0.3 },
+  cinnamon: { stick: 4, piece: 4, inch: 3 },
+  bread: { slice: 30, pack: 400, piece: 30 },
+  banana: { piece: 120, medium: 120 },
+  apple: { piece: 160, medium: 160 },
+};
+
+const GENERIC_COUNT_GRAMS = {
+  clove: 5,
+  sprig: 3,
+  bunch: 50,
+  handful: 20,
+  pinch: 0.5,
+  dash: 0.5,
+  leaf: 0.5,
+  slice: 30,
+  stick: 5,
+  head: 400,
+  stalk: 25,
+  inch: 15,
+  knob: 25,
+  bulb: 45,
+  wedge: 10,
+  pod: 0.5,
+  medium: 100,
+  large: 150,
+  small: 65,
+  piece: 100,
+};
+
+const lookupDensityForIngredient = (lookupKeys = []) => {
+  for (const key of lookupKeys) {
+    if (INGREDIENT_DENSITY_G_PER_ML[key] !== undefined) {
+      return { density: INGREDIENT_DENSITY_G_PER_ML[key], matchedKey: key };
+    }
+  }
+  return null;
+};
+
+const lookupCountWeightForIngredient = (lookupKeys = [], canonicalUnit = '') => {
+  const unitKey = canonicalUnit === 'dozen' ? 'piece' : canonicalUnit || 'piece';
+  for (const key of lookupKeys) {
+    const map = INGREDIENT_COUNT_WEIGHT_G[key];
+    if (map && map[unitKey] !== undefined) {
+      return {
+        gramsPerUnit: map[unitKey],
+        matchedKey: key,
+        isGeneric: false,
+      };
+    }
+  }
+  if (GENERIC_COUNT_GRAMS[unitKey] !== undefined) {
+    return {
+      gramsPerUnit: GENERIC_COUNT_GRAMS[unitKey],
+      matchedKey: null,
+      isGeneric: true,
+    };
+  }
+  return null;
+};
+
+/**
+ * Converts recipe ingredient quantity into a target price basis unit deterministically,
+ * using same-group scaling first, then ingredient-specific average piece weights or
+ * culinary densities with documented assumptions.
+ */
+const roundPricingQuantity = (value) => {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(num * 1000000) / 1000000;
+};
+
+export const convertIngredientQuantityForPricing = ({
+  name = '',
+  normalizedName = '',
+  quantity = 0,
+  fromUnit = '',
+  toUnit = '',
+} = {}) => {
+  const qty = Number(quantity) || 0;
+  const fromInfo = normalizeUnit(fromUnit);
+  const toInfo = normalizeUnit(toUnit);
+
+  if (fromInfo.group === toInfo.group) {
+    if (!toInfo.toBase) return null;
+    const baseValue = qty * fromInfo.toBase;
+    return {
+      convertedQuantity: roundPricingQuantity(baseValue / toInfo.toBase),
+      conversionAssumption: '',
+    };
+  }
+
+  const lookupKeys = resolvePricingLookupNames(normalizedName || name);
+
+  // Volume -> Mass or Mass -> Volume via ingredient-specific density
+  if (
+    (fromInfo.group === 'volume' && toInfo.group === 'mass') ||
+    (fromInfo.group === 'mass' && toInfo.group === 'volume')
+  ) {
+    const densityHit = lookupDensityForIngredient(lookupKeys);
+    if (!densityHit) {
+      return null;
+    }
+
+    if (fromInfo.group === 'volume' && toInfo.group === 'mass') {
+      const ml = qty * fromInfo.toBase;
+      const grams = ml * densityHit.density;
+      const convertedQuantity = roundPricingQuantity(grams / toInfo.toBase);
+      return {
+        convertedQuantity,
+        conversionAssumption: `Converted ${qty} ${
+          fromInfo.canonical || fromUnit
+        } using ${densityHit.matchedKey} density ${densityHit.density} g/ml (${roundQuantity(
+          grams
+        )} g)`,
+      };
+    }
+
+    const grams = qty * fromInfo.toBase;
+    const ml = grams / densityHit.density;
+    const convertedQuantity = roundPricingQuantity(ml / toInfo.toBase);
+    return {
+      convertedQuantity,
+      conversionAssumption: `Converted ${qty} ${
+        fromInfo.canonical || fromUnit
+      } using ${densityHit.matchedKey} density ${densityHit.density} g/ml (${roundQuantity(
+        ml
+      )} ml)`,
+    };
+  }
+
+  // Count / Culinary descriptor unit (clove, medium, sprig, piece, bunch, etc.) -> Mass
+  const fromCountKey = fromInfo.canonical || 'piece';
+  const isFromCountLike =
+    fromInfo.group === 'count' ||
+    fromInfo.group.startsWith('custom:') ||
+    fromInfo.group === 'unitless';
+
+  if (isFromCountLike && toInfo.group === 'mass') {
+    const pieceMultiplier = fromCountKey === 'dozen' ? 12 : 1;
+    const countHit = lookupCountWeightForIngredient(lookupKeys, fromCountKey);
+    if (!countHit) return null;
+
+    const grams = qty * pieceMultiplier * countHit.gramsPerUnit;
+    const convertedQuantity = roundPricingQuantity(grams / toInfo.toBase);
+    const labelUnit = fromCountKey || 'unit';
+    const assumptionTarget = countHit.matchedKey || name || 'ingredient';
+    return {
+      convertedQuantity,
+      conversionAssumption: `Estimated ${qty} ${labelUnit} ${assumptionTarget} ≈ ${roundQuantity(
+        grams
+      )} g (${countHit.gramsPerUnit} g/${labelUnit})`,
+    };
+  }
+
+  // Count / Culinary descriptor -> Volume (via ingredient weight -> density -> ml)
+  if (isFromCountLike && toInfo.group === 'volume') {
+    const pieceMultiplier = fromCountKey === 'dozen' ? 12 : 1;
+    const countHit = lookupCountWeightForIngredient(lookupKeys, fromCountKey);
+    const densityHit = lookupDensityForIngredient(lookupKeys);
+    if (!countHit || !densityHit) return null;
+
+    const grams = qty * pieceMultiplier * countHit.gramsPerUnit;
+    const ml = grams / densityHit.density;
+    const convertedQuantity = roundPricingQuantity(ml / toInfo.toBase);
+    return {
+      convertedQuantity,
+      conversionAssumption: `Estimated ${qty} ${
+        fromCountKey || 'unit'
+      } ≈ ${roundQuantity(grams)} g (${roundQuantity(ml)} ml)`,
+    };
+  }
+
+  return null;
 };

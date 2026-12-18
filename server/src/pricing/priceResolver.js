@@ -1,13 +1,24 @@
+import mongoose from 'mongoose';
 import { getMarketPricingConfig } from '../config/env.js';
 import {
   REGIONAL_DATASET_UPDATED_AT,
+  buildFallbackEstimateForIngredient,
+  findInMemoryRegionalCandidates,
   seedRegionalPricesIfNeeded,
 } from '../data/indianRegionalPrices.js';
 import IngredientPrice from '../models/IngredientPrice.js';
 import RegionalPrice from '../models/RegionalPrice.js';
-import { normalizeIngredientName, normalizeUnit } from '../utils/ingredients.js';
+import {
+  convertIngredientQuantityForPricing,
+  normalizeIngredientName,
+  normalizeUnit,
+  resolvePricingLookupNames,
+} from '../utils/ingredients.js';
 import { createCustomRetailApiAdapter } from './adapters/customRetailApiAdapter.js';
 import { createDataGovInAdapter } from './adapters/dataGovInAdapter.js';
+
+const REGIONAL_QUERY_CACHE_TTL_MS = 5 * 60 * 1000;
+const regionalCatalogCache = new Map();
 
 export const buildLocationKey = (location = {}) => {
   const country = String(location.country || 'India').trim().toLowerCase();
@@ -92,6 +103,18 @@ export const createLiveProviderAdapter = ({
   };
 };
 
+export const clearRegionalPriceCache = () => {
+  regionalCatalogCache.clear();
+};
+
+const isManualOverrideDoc = (doc) =>
+  Boolean(
+    doc &&
+      (doc.isManualOverride === true ||
+        doc.priceType === 'manual_override' ||
+        doc.priceType === undefined)
+  );
+
 export const createPriceResolver = ({
   getConfig = getMarketPricingConfig,
   fetchFn = globalThis.fetch,
@@ -104,6 +127,7 @@ export const createPriceResolver = ({
       forceRefresh = false,
       allowLiveFetch = true,
       persistAutoEntries = false,
+      enableFallback = true,
     } = {}) {
       const config = getConfig();
       const location = {
@@ -131,9 +155,14 @@ export const createPriceResolver = ({
         const bucketKey = `${normName}__${unitInfo.group}`;
         if (!seenKeys.has(bucketKey)) {
           seenKeys.add(bucketKey);
+          const lookupNames = resolvePricingLookupNames(normName || name);
+          if (!lookupNames.includes(normName)) {
+            lookupNames.unshift(normName);
+          }
           requestedTargets.push({
             name: name || normName,
             normalizedName: normName,
+            lookupNames,
             unit: unitInfo.canonical || raw?.unit || '',
             unitGroup: unitInfo.group,
           });
@@ -141,17 +170,59 @@ export const createPriceResolver = ({
       }
 
       const normNamesToQuery = [
-        ...new Set(requestedTargets.map((t) => t.normalizedName)),
+        ...new Set(requestedTargets.flatMap((t) => t.lookupNames)),
       ];
 
       let regionalDocs = [];
       if (normNamesToQuery.length > 0 && typeof RegionalPrice.find === 'function') {
-        if (typeof RegionalPrice.countDocuments === 'function') {
-          await seedRegionalPricesIfNeeded().catch(() => {});
+        const useCache =
+          mongoose.connection?.readyState === 1 && !forceRefresh;
+        const cachedNames = [];
+        const uncachedNames = [];
+
+        if (useCache) {
+          const nowMs = Date.now();
+          for (const keyName of normNamesToQuery) {
+            const cached = regionalCatalogCache.get(keyName);
+            if (cached && cached.expiresAt > nowMs) {
+              cachedNames.push(...cached.docs);
+            } else {
+              uncachedNames.push(keyName);
+            }
+          }
+        } else {
+          uncachedNames.push(...normNamesToQuery);
         }
-        regionalDocs = await RegionalPrice.find({
-          normalizedName: { $in: normNamesToQuery },
-        });
+
+        if (uncachedNames.length > 0) {
+          if (typeof RegionalPrice.countDocuments === 'function') {
+            await seedRegionalPricesIfNeeded().catch(() => {});
+          }
+          const queried = await RegionalPrice.find({
+            normalizedName: { $in: uncachedNames },
+          });
+          regionalDocs = [...cachedNames, ...(queried || [])];
+
+          if (useCache) {
+            const groupedForCache = new Map();
+            for (const nameKey of uncachedNames) {
+              groupedForCache.set(nameKey, []);
+            }
+            for (const doc of queried || []) {
+              const docKey = doc.normalizedName || normalizeIngredientName(doc.name);
+              if (!groupedForCache.has(docKey)) {
+                groupedForCache.set(docKey, []);
+              }
+              groupedForCache.get(docKey).push(doc);
+            }
+            const expiresAt = Date.now() + REGIONAL_QUERY_CACHE_TTL_MS;
+            for (const [k, docs] of groupedForCache.entries()) {
+              regionalCatalogCache.set(k, { docs, expiresAt });
+            }
+          }
+        } else {
+          regionalDocs = cachedNames;
+        }
       }
 
       const regionalByNorm = new Map();
@@ -163,11 +234,16 @@ export const createPriceResolver = ({
         regionalByNorm.get(key).push(doc);
       }
 
+      const storedByNorm = new Map();
       const storedByBucket = new Map();
       for (const doc of storedEntries) {
         const key = doc.normalizedName || normalizeIngredientName(doc.name);
         const ug = doc.unitGroup || normalizeUnit(doc.basisUnit || '').group;
         storedByBucket.set(`${key}__${ug}`, doc);
+        if (!storedByNorm.has(key)) {
+          storedByNorm.set(key, []);
+        }
+        storedByNorm.get(key).push(doc);
       }
 
       const adapter = createLiveProviderAdapter({ getConfig, fetchFn });
@@ -178,13 +254,24 @@ export const createPriceResolver = ({
         const bucketKey = `${target.normalizedName}__${target.unitGroup}`;
         const existingDoc = storedByBucket.get(bucketKey);
 
-        // Rule 1: Never overwrite a user's manual correction during automatic refresh
-        if (
-          existingDoc &&
-          (existingDoc.isManualOverride === true ||
-            existingDoc.priceType === 'manual_override' ||
-            existingDoc.priceType === undefined)
-        ) {
+        // Rule 1: Never overwrite a user's manual correction during automatic refresh,
+        // and check cross-unit convertible manual overrides across lookup aliases too.
+        const convertibleManualOverride = target.lookupNames
+          .flatMap((alias) => storedByNorm.get(alias) || [])
+          .find((doc) => {
+            if (!isManualOverrideDoc(doc)) return false;
+            return Boolean(
+              convertIngredientQuantityForPricing({
+                name: target.name,
+                normalizedName: target.normalizedName,
+                quantity: 1,
+                fromUnit: target.unit,
+                toUnit: doc.basisUnit || '',
+              })
+            );
+          });
+
+        if (isManualOverrideDoc(existingDoc) || convertibleManualOverride) {
           continue;
         }
 
@@ -288,10 +375,33 @@ export const createPriceResolver = ({
           continue;
         }
 
-        // Rule 3: Regional fallback estimate (from seeded RegionalPrice collection)
-        const regionalCandidates = regionalByNorm.get(target.normalizedName) || [];
+        // Rule 3: Level 2 Regional Reference Catalog (DB first across aliases, then in-memory baseline)
+        let dbCandidates = [];
+        for (const alias of target.lookupNames) {
+          const rows = regionalByNorm.get(alias);
+          if (rows && rows.length > 0) {
+            dbCandidates = dbCandidates.concat(rows);
+          }
+        }
+        const regionalCandidates =
+          dbCandidates.length > 0
+            ? dbCandidates
+            : findInMemoryRegionalCandidates(target.lookupNames, location);
+
+        const convertibleRegionalCandidates = regionalCandidates.filter((cand) =>
+          Boolean(
+            convertIngredientQuantityForPricing({
+              name: target.name,
+              normalizedName: target.normalizedName,
+              quantity: 1,
+              fromUnit: target.unit,
+              toUnit: cand.basisUnit || '',
+            })
+          )
+        );
+
         const bestRegional = selectBestRegionalCandidate({
-          candidates: regionalCandidates,
+          candidates: convertibleRegionalCandidates,
           unitGroup: target.unitGroup,
           location,
         });
@@ -325,6 +435,45 @@ export const createPriceResolver = ({
           };
 
           replaceOrPushEntry(resolvedEntries, regionalEntry);
+          continue;
+        }
+
+        // Also check if a cached/live entry across aliases converts cleanly before falling back to Level 3
+        const convertibleCachedOrLive = resolvedEntries.find((doc) => {
+          const docNorm = doc.normalizedName || normalizeIngredientName(doc.name);
+          if (!target.lookupNames.includes(docNorm)) return false;
+          return Boolean(
+            convertIngredientQuantityForPricing({
+              name: target.name,
+              normalizedName: target.normalizedName,
+              quantity: 1,
+              fromUnit: target.unit,
+              toUnit: doc.basisUnit || '',
+            })
+          );
+        });
+        if (convertibleCachedOrLive) {
+          continue;
+        }
+
+        // Rule 4: Level 3 Automatic Fallback Estimation (always produces a low-confidence estimate)
+        if (enableFallback) {
+          const fallback = buildFallbackEstimateForIngredient({
+            name: target.name,
+            normalizedName: target.normalizedName,
+            unit: target.unit,
+            location,
+            currency: location.currency,
+          });
+          replaceOrPushEntry(resolvedEntries, {
+            _id: existingDoc?._id || `fallback_${bucketKey}`,
+            household: household?._id || null,
+            ...fallback,
+            locationLabel: `${location.country} Category Fallback`,
+            locationKey,
+            fetchedAt: null,
+            updatedAt: fallback.lastUpdated || REGIONAL_DATASET_UPDATED_AT,
+          });
         }
       }
 

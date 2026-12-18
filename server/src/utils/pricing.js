@@ -1,14 +1,23 @@
 import {
   computeQuantityInUnit,
+  convertIngredientQuantityForPricing,
   convertQuantity,
   normalizeIngredientName,
   normalizeUnit,
+  resolvePricingLookupNames,
 } from './ingredients.js';
 import { calculateScaleFactor, roundQuantity } from './scaling.js';
 
 export const roundCurrency = (value) => {
   const rounded = Math.round(Number(value) * 100) / 100;
   return Object.is(rounded, -0) ? 0 : rounded;
+};
+
+const PRICE_TYPE_PRIORITY = {
+  manual_override: 0,
+  live_market: 1,
+  regional_estimate: 2,
+  fallback_estimate: 3,
 };
 
 export const groupPricesByNormalizedName = (priceEntries = []) => {
@@ -29,7 +38,7 @@ export const groupPricesByNormalizedName = (priceEntries = []) => {
         : priceType === 'manual_override';
 
     priceMap.get(key).push({
-      id: String(entry._id || entry.id),
+      id: String(entry._id || entry.id || `${priceType}:${key}:${unitInfo.canonical || entry.basisUnit}`),
       name: entry.name,
       normalizedName: key,
       priceAmount: Number(entry.priceAmount) || 0,
@@ -41,11 +50,18 @@ export const groupPricesByNormalizedName = (priceEntries = []) => {
       priceType,
       isManualOverride,
       isEstimate: Boolean(
-        entry.isEstimate || priceType === 'regional_estimate'
+        entry.isEstimate ||
+          priceType === 'regional_estimate' ||
+          priceType === 'fallback_estimate'
+      ),
+      isFallbackEstimate: Boolean(
+        entry.isFallbackEstimate || priceType === 'fallback_estimate'
       ),
       isStale: Boolean(entry.isStale),
       staleReason: entry.staleReason || '',
-      reliability: entry.reliability || (isManualOverride ? 'high' : 'medium'),
+      reliability:
+        entry.reliability ||
+        (isManualOverride ? 'high' : priceType === 'fallback_estimate' ? 'low' : 'medium'),
       productName: entry.productName || '',
       retailer: entry.retailer || '',
       productUrl: entry.productUrl || '',
@@ -54,6 +70,14 @@ export const groupPricesByNormalizedName = (priceEntries = []) => {
       expiresAt: entry.expiresAt || null,
       updatedAt: entry.updatedAt || null,
     });
+  }
+
+  for (const [, list] of priceMap.entries()) {
+    list.sort(
+      (a, b) =>
+        (PRICE_TYPE_PRIORITY[a.priceType] ?? 9) -
+        (PRICE_TYPE_PRIORITY[b.priceType] ?? 9)
+    );
   }
   return priceMap;
 };
@@ -65,7 +89,22 @@ export const calculateIngredientCost = (
   const normName = normalizedName || normalizeIngredientName(name || '');
   const qty = Number(quantity) || 0;
   const unitInfo = normalizeUnit(unit || '');
-  const candidates = priceMap.get(normName) || [];
+
+  const lookupKeys = resolvePricingLookupNames(normName || name || '');
+  if (normName && !lookupKeys.includes(normName)) {
+    lookupKeys.unshift(normName);
+  }
+
+  const candidates = [];
+  const seenIds = new Set();
+  for (const key of lookupKeys) {
+    const bucket = priceMap.get(key) || [];
+    for (const entry of bucket) {
+      if (seenIds.has(entry.id)) continue;
+      seenIds.add(entry.id);
+      candidates.push(entry);
+    }
+  }
 
   if (candidates.length === 0) {
     return {
@@ -73,7 +112,9 @@ export const calculateIngredientCost = (
       priceStatus: 'unavailable',
       isManualOverride: false,
       isEstimate: false,
+      isFallbackEstimate: false,
       isStale: false,
+      conversionAssumption: '',
       reason: 'missing_price',
       estimatedCost: null,
       currency: null,
@@ -81,14 +122,49 @@ export const calculateIngredientCost = (
     };
   }
 
-  const compatible = candidates.find((c) => c.unitGroup === unitInfo.group);
-  if (!compatible) {
+  // Respect price source precedence (manual > live > regional > fallback) while
+  // preferring same-unit-group matches within the same tier before culinary conversions.
+  const orderedCandidates = [...candidates].sort((a, b) => {
+    const tierDiff =
+      (PRICE_TYPE_PRIORITY[a.priceType] ?? 9) -
+      (PRICE_TYPE_PRIORITY[b.priceType] ?? 9);
+    if (tierDiff !== 0) return tierDiff;
+    const aSameGroup = a.unitGroup === unitInfo.group ? 0 : 1;
+    const bSameGroup = b.unitGroup === unitInfo.group ? 0 : 1;
+    return aSameGroup - bSameGroup;
+  });
+
+  let selectedCandidate = null;
+  let convertedQty = null;
+  let conversionAssumption = '';
+
+  for (const cand of orderedCandidates) {
+    if (cand.basisQuantity <= 0) continue;
+
+    const culinary = convertIngredientQuantityForPricing({
+      name: name || cand.name,
+      normalizedName: normName,
+      quantity: qty,
+      fromUnit: unit || '',
+      toUnit: cand.basisUnit,
+    });
+    if (culinary !== null) {
+      selectedCandidate = cand;
+      convertedQty = culinary.convertedQuantity;
+      conversionAssumption = culinary.conversionAssumption || '';
+      break;
+    }
+  }
+
+  if (!selectedCandidate || convertedQty === null) {
     return {
       priceAvailable: false,
       priceStatus: 'unavailable',
       isManualOverride: false,
       isEstimate: false,
+      isFallbackEstimate: false,
       isStale: false,
+      conversionAssumption: '',
       reason: 'incompatible_unit',
       estimatedCost: null,
       currency: candidates[0].currency,
@@ -106,54 +182,53 @@ export const calculateIngredientCost = (
     };
   }
 
-  const convertedQty = convertQuantity(qty, unit || '', compatible.basisUnit);
-  if (convertedQty === null || compatible.basisQuantity <= 0) {
-    return {
-      priceAvailable: false,
-      priceStatus: 'unavailable',
-      isManualOverride: false,
-      isEstimate: false,
-      isStale: false,
-      reason: 'incompatible_unit',
-      estimatedCost: null,
-      currency: compatible.currency,
-      priceEntry: null,
-    };
+  const unitPricePerBasis =
+    selectedCandidate.priceAmount / selectedCandidate.basisQuantity;
+  const rawCost = convertedQty * unitPricePerBasis;
+  let estimatedCost = roundCurrency(rawCost);
+  if (qty > 0 && rawCost > 0 && estimatedCost === 0) {
+    estimatedCost = 0.01;
   }
-
-  const unitPricePerBasis = compatible.priceAmount / compatible.basisQuantity;
-  const estimatedCost = roundCurrency(convertedQty * unitPricePerBasis);
 
   return {
     priceAvailable: true,
-    priceStatus: compatible.priceType,
-    isManualOverride: compatible.isManualOverride,
-    isEstimate: compatible.isEstimate,
-    isStale: compatible.isStale,
-    staleReason: compatible.staleReason || '',
-    reliability: compatible.reliability,
+    priceStatus: selectedCandidate.priceType,
+    isManualOverride: selectedCandidate.isManualOverride,
+    isEstimate: selectedCandidate.isEstimate,
+    isFallbackEstimate: Boolean(
+      selectedCandidate.isFallbackEstimate ||
+        selectedCandidate.priceType === 'fallback_estimate'
+    ),
+    isStale: selectedCandidate.isStale,
+    staleReason: selectedCandidate.staleReason || '',
+    reliability: selectedCandidate.reliability,
+    conversionAssumption,
     reason: null,
     estimatedCost,
-    currency: compatible.currency,
+    currency: selectedCandidate.currency,
     priceEntry: {
-      id: compatible.id,
-      priceAmount: compatible.priceAmount,
-      basisQuantity: compatible.basisQuantity,
-      basisUnit: compatible.basisUnit,
-      currency: compatible.currency,
-      source: compatible.source,
-      priceType: compatible.priceType,
-      isManualOverride: compatible.isManualOverride,
-      isEstimate: compatible.isEstimate,
-      isStale: compatible.isStale,
-      staleReason: compatible.staleReason || '',
-      reliability: compatible.reliability,
-      productName: compatible.productName || '',
-      retailer: compatible.retailer || '',
-      productUrl: compatible.productUrl || '',
-      locationLabel: compatible.locationLabel || '',
-      fetchedAt: compatible.fetchedAt || null,
-      updatedAt: compatible.updatedAt || null,
+      id: selectedCandidate.id,
+      priceAmount: selectedCandidate.priceAmount,
+      basisQuantity: selectedCandidate.basisQuantity,
+      basisUnit: selectedCandidate.basisUnit,
+      currency: selectedCandidate.currency,
+      source: selectedCandidate.source,
+      priceType: selectedCandidate.priceType,
+      isManualOverride: selectedCandidate.isManualOverride,
+      isEstimate: selectedCandidate.isEstimate,
+      isFallbackEstimate: Boolean(
+        selectedCandidate.isFallbackEstimate ||
+          selectedCandidate.priceType === 'fallback_estimate'
+      ),
+      isStale: selectedCandidate.isStale,
+      staleReason: selectedCandidate.staleReason || '',
+      reliability: selectedCandidate.reliability,
+      productName: selectedCandidate.productName || '',
+      retailer: selectedCandidate.retailer || '',
+      productUrl: selectedCandidate.productUrl || '',
+      locationLabel: selectedCandidate.locationLabel || '',
+      fetchedAt: selectedCandidate.fetchedAt || null,
+      updatedAt: selectedCandidate.updatedAt || null,
     },
   };
 };
@@ -215,9 +290,13 @@ export const calculateRecipeCost = ({
   const liveCount = items.filter(
     (item) => item.priceAvailable && item.priceStatus === 'live_market'
   ).length;
-  const estimateCount = items.filter(
+  const regionalEstimateCount = items.filter(
     (item) => item.priceAvailable && item.priceStatus === 'regional_estimate'
   ).length;
+  const fallbackCount = items.filter(
+    (item) => item.priceAvailable && item.priceStatus === 'fallback_estimate'
+  ).length;
+  const estimateCount = regionalEstimateCount + fallbackCount;
 
   return {
     currency: primaryCurrency,
@@ -229,6 +308,8 @@ export const calculateRecipeCost = ({
     pricedCount,
     overrideCount,
     liveCount,
+    regionalEstimateCount,
+    fallbackCount,
     estimateCount,
     totalIngredientsCount: ingredients.length,
     missingPriceCount: missingPriceIngredients.length,
@@ -404,7 +485,16 @@ export const calculateRecipeShoppingList = ({
     const requiredQuantity = computeQuantityInUnit(bucket.baseTotal, displayUnitInfo);
     const displayUnit = bucket.displayUnit;
 
-    const pantryCandidates = pantryByName.get(bucket.normalizedName) || [];
+    let pantryCandidates = pantryByName.get(bucket.normalizedName) || [];
+    if (pantryCandidates.length === 0) {
+      for (const lookupKey of resolvePricingLookupNames(bucket.name)) {
+        const alt = pantryByName.get(lookupKey);
+        if (alt && alt.length > 0) {
+          pantryCandidates = alt;
+          break;
+        }
+      }
+    }
     const compatiblePantry = pantryCandidates.filter(
       (p) => p.unitInfo.group === displayUnitInfo.group
     );
@@ -491,9 +581,11 @@ export const calculateRecipeShoppingList = ({
       priceStatus: fullPricing.priceStatus,
       isManualOverride: fullPricing.isManualOverride,
       isEstimate: fullPricing.isEstimate,
+      isFallbackEstimate: Boolean(fullPricing.isFallbackEstimate),
       isStale: fullPricing.isStale,
       staleReason: fullPricing.staleReason || '',
       reliability: fullPricing.reliability || null,
+      conversionAssumption: fullPricing.conversionAssumption || '',
       priceReason: fullPricing.reason,
       currency: fullPricing.currency,
       fullRecipeCost: fullPricing.priceAvailable ? fullPricing.estimatedCost : null,
@@ -511,6 +603,12 @@ export const calculateRecipeShoppingList = ({
     shoppingTotalsByCurrency.get(primaryCurrency) || 0
   );
   const safeServings = Math.max(1, Number(targetServings) || 1);
+  const fallbackCount = items.filter(
+    (item) => item.priceAvailable && item.priceStatus === 'fallback_estimate'
+  ).length;
+  const regionalEstimateCount = items.filter(
+    (item) => item.priceAvailable && item.priceStatus === 'regional_estimate'
+  ).length;
 
   return {
     items,
@@ -527,8 +625,11 @@ export const calculateRecipeShoppingList = ({
       toBuyItemsCount,
       coveredByPantryCount,
       pricedCount,
+      regionalEstimateCount,
+      fallbackCount,
       missingPriceCount: missingPriceIngredients.length,
       missingPriceIngredients,
+      isComplete: missingPriceIngredients.length === 0,
       fetchedAt: new Date().toISOString(),
     },
   };

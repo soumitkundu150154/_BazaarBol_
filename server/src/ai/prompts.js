@@ -34,7 +34,7 @@ export const buildMealPlanPrompts = (input) => {
     '- Set recipe.servings to the exact people count requested or mentioned in the text (default to 2-4 only if no count is mentioned), and scale all ingredient quantities accurately for those servings.',
     '- Do NOT include price calculations, estimated costs, or currency totals in the JSON.',
     '- If budget guidance is mentioned, prioritize affordable, accessible ingredients and budget-friendly alternatives without inventing prices.',
-    '- Suggest 1 to 3 practical alternative dishes or ingredient swaps in "alternatives", each with its own full scaled "ingredients" list so backend pricing can be calculated.',
+    '- Suggest 1 to 3 practical alternative dishes or ingredient swaps in "alternatives". EVERY alternative MUST include a COMPLETE, realistic recipe "ingredients" list (all key proteins, carbs/grains, aromatics, fats, vegetables, spices, and seasonings scaled to recipe.servings) so backend cost calculation covers the whole dish fairly.',
   ].join('\n');
 
   const lines = [

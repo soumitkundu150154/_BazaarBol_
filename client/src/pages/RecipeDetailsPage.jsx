@@ -773,11 +773,11 @@ export default function RecipeDetailsPage() {
                             <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
                               <tr>
                                 <th className="py-2.5 pr-4">Ingredient</th>
-                                <th className="py-2.5 px-3 text-right">Required</th>
+                                <th className="py-2.5 px-3 text-right">Required Qty</th>
                                 <th className="py-2.5 px-3 text-right">In Pantry</th>
                                 <th className="py-2.5 px-3 text-right">Need to Buy</th>
-                                <th className="py-2.5 px-3 text-right">Live Unit Price</th>
-                                <th className="py-2.5 pl-3 text-right">Est. Shopping Cost</th>
+                                <th className="py-2.5 px-3 text-right">Price Reference</th>
+                                <th className="py-2.5 pl-3 text-right">Estimated Cost</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
@@ -840,6 +840,11 @@ export default function RecipeDetailsPage() {
                                       {item.pantryUnitMismatch && (
                                         <p className="mt-0.5 text-[11px] text-amber-700">
                                           {item.pantryMismatchNote}
+                                        </p>
+                                      )}
+                                      {item.conversionAssumption && (
+                                        <p className="mt-0.5 text-[11px] text-slate-500 italic">
+                                          {item.conversionAssumption}
                                         </p>
                                       )}
                                       {isEditingThisPrice && selectedHouseholdId && (
@@ -992,9 +997,9 @@ export default function RecipeDetailsPage() {
                                         <button
                                           type="button"
                                           onClick={() => openInlinePriceEditor(item)}
-                                          className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 cursor-pointer"
+                                          className="text-[11px] font-medium text-slate-500 underline hover:text-slate-800 cursor-pointer"
                                         >
-                                          + Set live price
+                                          Optional: Correct price
                                         </button>
                                       ) : (
                                         <span className="text-slate-400">No household</span>
@@ -1022,10 +1027,10 @@ export default function RecipeDetailsPage() {
                                             )}
                                         </div>
                                       ) : (
-                                        <span className="text-xs font-sans text-amber-700">
+                                        <span className="text-xs font-sans text-slate-500">
                                           {item.priceReason === 'incompatible_unit'
                                             ? 'Unit mismatch'
-                                            : 'No price'}
+                                            : 'Estimate unavailable'}
                                         </span>
                                       )}
                                     </td>

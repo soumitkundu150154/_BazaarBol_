@@ -75,6 +75,8 @@ export const computePlanPricingBreakdown = ({
 
     const canCompare =
       altIngredients.length > 0 &&
+      pricing.isComplete &&
+      altPricing.isComplete &&
       pricing.pricedCount > 0 &&
       altPricing.pricedCount > 0 &&
       pricing.currency === altPricing.currency;
@@ -86,6 +88,12 @@ export const computePlanPricingBreakdown = ({
       shoppingList: altShopping,
       savingsVsMain: canCompare
         ? roundCurrency(pricing.totalEstimatedCost - altPricing.totalEstimatedCost)
+        : null,
+      shoppingSavingsVsMain: canCompare
+        ? roundCurrency(
+            (shoppingList.summary?.totalShoppingCost || 0) -
+              (altShopping.summary?.totalShoppingCost || 0)
+          )
         : null,
     };
   });

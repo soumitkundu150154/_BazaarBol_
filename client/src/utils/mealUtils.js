@@ -90,8 +90,8 @@ export const INDIAN_CITY_PRESETS = [
 export const getPriceStatusMeta = (priceStatus, isStale = false) => {
   if (priceStatus === 'manual_override') {
     return {
-      label: 'Manual Override',
-      shortLabel: 'Manual',
+      label: 'Household-Corrected Price',
+      shortLabel: 'Corrected',
       className: 'bg-indigo-100 text-indigo-800 border-indigo-200',
     };
   }
@@ -111,15 +111,22 @@ export const getPriceStatusMeta = (priceStatus, isStale = false) => {
   }
   if (priceStatus === 'regional_estimate') {
     return {
-      label: 'Regional Market Estimate',
+      label: 'Regional Reference Estimate',
       shortLabel: 'Regional Est.',
       className: 'bg-sky-100 text-sky-800 border-sky-200',
+    };
+  }
+  if (priceStatus === 'fallback_estimate') {
+    return {
+      label: 'Fallback Estimate (Low Conf.)',
+      shortLabel: 'Fallback Est.',
+      className: 'bg-amber-50 text-amber-800 border-amber-200',
     };
   }
   return {
     label: 'Unavailable Price',
     shortLabel: 'Unavailable',
-    className: 'bg-amber-50 text-amber-700 border-amber-200',
+    className: 'bg-stone-100 text-stone-700 border-stone-200',
   };
 };
 

@@ -608,13 +608,13 @@ describe('M5 — Price CRUD, Budgets, Cost Integration, and AI Smart Alternative
       })
     );
 
-    // Recipe cost for 4 servings (500g Paneer = ₹200; Spinach unpriced)
+    // Recipe cost for 4 servings (500g Paneer = ₹200 + 1000g Spinach regional estimate ₹60 = ₹260)
     const recipeRes = await request(app)
       .get(`/api/recipes/${recipeDoc._id}?servings=4&householdId=${household._id}`)
       .set('Authorization', `Bearer ${token}`);
     assert.equal(recipeRes.status, 200);
-    assert.equal(recipeRes.body.data.recipe.pricing.totalEstimatedCost, 200);
-    assert.equal(recipeRes.body.data.recipe.pricing.missingPriceCount, 1);
+    assert.equal(recipeRes.body.data.recipe.pricing.totalEstimatedCost, 260);
+    assert.equal(recipeRes.body.data.recipe.pricing.missingPriceCount, 0);
 
     // Cross-household recipe pricing query must be rejected
     const outsiderRecipeRes = await request(app)
@@ -622,31 +622,31 @@ describe('M5 — Price CRUD, Budgets, Cost Integration, and AI Smart Alternative
       .set('Authorization', `Bearer ${outsiderToken}`);
     assert.equal(outsiderRecipeRes.status, 403);
 
-    // Meal planner weekly summary
+    // Meal planner weekly summary (₹200 Paneer + ₹60 Spinach regional estimate = ₹260)
     const mealPlansRes = await request(app)
       .get(`/api/households/${household._id}/meal-plans`)
       .set('Authorization', `Bearer ${token}`);
     assert.equal(mealPlansRes.status, 200);
-    assert.equal(mealPlansRes.body.data.weeklyCostSummary.totalEstimatedCost, 200);
+    assert.equal(mealPlansRes.body.data.weeklyCostSummary.totalEstimatedCost, 260);
 
-    // Set weekly budget to ₹80 -> over budget by ₹20 (since ₹100 missing grocery cost)
+    // Set weekly budget to ₹80 -> over budget by ₹80 (since ₹100 Paneer + ₹60 Spinach = ₹160 missing grocery cost)
     const budgetRes = await request(app)
       .put(`/api/households/${household._id}/budgets`)
       .set('Authorization', `Bearer ${token}`)
       .send({ periodType: 'weekly', amount: 80, currency: 'INR' });
     assert.equal(budgetRes.status, 200);
-    assert.equal(budgetRes.body.data.budget.estimatedSpending, 100);
+    assert.equal(budgetRes.body.data.budget.estimatedSpending, 160);
     assert.equal(budgetRes.body.data.budget.isOverBudget, true);
-    assert.equal(budgetRes.body.data.budget.overBudgetAmount, 20);
-    assert.equal(budgetRes.body.data.budget.utilizationPercentage, 125);
+    assert.equal(budgetRes.body.data.budget.overBudgetAmount, 80);
+    assert.equal(budgetRes.body.data.budget.utilizationPercentage, 200);
 
     // Grocery list includes pricing, costSummary, and budgetSummaries
     const groceryRes = await request(app)
       .get(`/api/households/${household._id}/grocery-list`)
       .set('Authorization', `Bearer ${token}`);
     assert.equal(groceryRes.status, 200);
-    assert.equal(groceryRes.body.data.costSummary.totalShoppingCost, 100);
-    assert.equal(groceryRes.body.data.costSummary.missingPriceCount, 1);
+    assert.equal(groceryRes.body.data.costSummary.totalShoppingCost, 160);
+    assert.equal(groceryRes.body.data.costSummary.missingPriceCount, 0);
     assert.equal(groceryRes.body.data.budgetSummaries[0].isOverBudget, true);
 
     // Delete budget & verify 404 on second delete
@@ -796,14 +796,17 @@ describe('M5 — Price CRUD, Budgets, Cost Integration, and AI Smart Alternative
       assert.equal(suggestRes.body.data.meta.provider, provider);
       assert.equal(suggestRes.body.data.suggestions.length, 2);
 
-      const [pricedSwap, unpricedSwap] = suggestRes.body.data.suggestions;
+      const [pricedSwap, cashewSwap] = suggestRes.body.data.suggestions;
       assert.equal(pricedSwap.savingsCalculable, true);
       assert.equal(pricedSwap.originalEstimatedCost, 240);
       assert.equal(pricedSwap.replacementEstimatedCost, 100);
       assert.equal(pricedSwap.estimatedSavings, 140);
 
-      assert.equal(unpricedSwap.savingsCalculable, false);
-      assert.equal(unpricedSwap.estimatedSavings, null);
+      // Heavy Cream (200ml -> regional ₹220/l = ₹44) and Cashew Paste (150ml -> fallback ₹210/l = ₹31.5) both resolve automatically!
+      assert.equal(cashewSwap.savingsCalculable, true);
+      assert.equal(cashewSwap.originalEstimatedCost, 44);
+      assert.equal(cashewSwap.replacementEstimatedCost, 31.5);
+      assert.equal(cashewSwap.estimatedSavings, 12.5);
 
       // Suggesting must NEVER mutate the grocery list silently
       assert.equal(groceryStore[0].name, 'Paneer');
@@ -823,9 +826,10 @@ describe('M5 — Price CRUD, Budgets, Cost Integration, and AI Smart Alternative
       });
 
     assert.equal(applyRes.status, 200);
-    assert.equal(applyRes.body.data.costSummary.totalShoppingCost, 100);
+    // 500g Tofu (₹100) + 200ml Heavy Cream regional estimate (₹44) = ₹144 (under ₹150 budget)
+    assert.equal(applyRes.body.data.costSummary.totalShoppingCost, 144);
     assert.equal(applyRes.body.data.budgetSummaries[0].isOverBudget, false);
-    assert.equal(applyRes.body.data.budgetSummaries[0].remainingBudget, 50);
+    assert.equal(applyRes.body.data.budgetSummaries[0].remainingBudget, 6);
     assert.equal(groceryStore[0].name, 'Tofu');
   });
 
@@ -983,18 +987,19 @@ describe('M5 — Price CRUD, Budgets, Cost Integration, and AI Smart Alternative
     assert.equal(paneerRow.toBuyQuantity, 300);
     assert.equal(paneerRow.fullRecipeCost, 200);
     assert.equal(paneerRow.estimatedShoppingCost, 120);
-    assert.equal(list.summary.totalRecipeCost, 200);
-    assert.equal(list.summary.totalShoppingCost, 120);
+    // + 200ml Yogurt regional estimate (₹90/l => ₹18) automatically included!
+    assert.equal(list.summary.totalRecipeCost, 218);
+    assert.equal(list.summary.totalShoppingCost, 138);
 
     // Catalogue endpoint with ?householdId=... returns live shopping summary per recipe
     const listRes = await request(app)
       .get(`/api/recipes?householdId=${household._id}`)
       .set('Authorization', `Bearer ${token}`);
     assert.equal(listRes.status, 200);
-    // Base servings = 2 (250g Paneer = ₹100; minus 200g pantry => 50g to buy = ₹20)
-    assert.equal(listRes.body.data.recipes[0].pricing.totalEstimatedCost, 100);
-    assert.equal(listRes.body.data.recipes[0].shoppingList.summary.totalRecipeCost, 100);
-    assert.equal(listRes.body.data.recipes[0].shoppingList.summary.totalShoppingCost, 20);
+    // Base servings = 2 (250g Paneer = ₹100 + 100ml Yogurt = ₹9 => ₹109; minus 200g pantry Paneer => ₹20 + ₹9 = ₹29)
+    assert.equal(listRes.body.data.recipes[0].pricing.totalEstimatedCost, 109);
+    assert.equal(listRes.body.data.recipes[0].shoppingList.summary.totalRecipeCost, 109);
+    assert.equal(listRes.body.data.recipes[0].shoppingList.summary.totalShoppingCost, 29);
 
     // Unauthorized householdId on catalogue is rejected
     const forbiddenList = await request(app)

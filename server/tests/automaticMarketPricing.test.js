@@ -413,14 +413,14 @@ describe('M5 Upgrade — Automatic Regional Fallback, Caching, Overrides, Restor
       ingredients: [
         { name: 'Chicken', quantity: 500, unit: 'g' }, // All-India baseline Rs 260/kg => Rs 130
         { name: 'Onion', quantity: 500, unit: 'g' }, // DoCA baseline Rs 40/kg => Rs 20
-        { name: 'Saffron', quantity: 1, unit: 'g' }, // Unavailable!
+        { name: 'Exotic Saffron Mist', quantity: 1, unit: 'g' }, // Level 3 fallback estimate (Spices baseline Rs 480/kg => Rs 0.48)
       ],
       instructions: ['Prep and cook'],
       createdBy: user._id,
     };
     recipesStore.push(recipeDoc);
 
-    // 250g Onion already in pantry => only 250g Onion (Rs 10) + 500g Chicken (Rs 130) = Rs 140 to buy!
+    // 250g Onion already in pantry => only 250g Onion (Rs 10) + 500g Chicken (Rs 130) + 1g fallback (Rs 0.48) = Rs 140.48 to buy!
     pantryStore.push({
       _id: new mongoose.Types.ObjectId(),
       household: household._id,
@@ -437,15 +437,17 @@ describe('M5 Upgrade — Automatic Regional Fallback, Caching, Overrides, Restor
 
     assert.equal(res.status, 200);
     const { pricing, shoppingList } = res.body.data.recipe;
-    assert.equal(pricing.totalEstimatedCost, 150);
-    assert.equal(pricing.costPerServing, 75);
-    assert.equal(pricing.estimateCount, 2);
-    assert.equal(pricing.missingPriceCount, 1);
+    assert.equal(pricing.totalEstimatedCost, 150.48);
+    assert.equal(pricing.costPerServing, 75.24);
+    assert.equal(pricing.regionalEstimateCount, 2);
+    assert.equal(pricing.fallbackCount, 1);
+    assert.equal(pricing.missingPriceCount, 0);
     assert.equal(pricing.items[0].priceStatus, 'regional_estimate');
-    assert.equal(pricing.items[2].priceStatus, 'unavailable');
+    assert.equal(pricing.items[2].priceStatus, 'fallback_estimate');
+    assert.equal(pricing.items[2].reliability, 'low');
 
-    assert.equal(shoppingList.summary.totalRecipeCost, 150);
-    assert.equal(shoppingList.summary.totalShoppingCost, 140);
+    assert.equal(shoppingList.summary.totalRecipeCost, 150.48);
+    assert.equal(shoppingList.summary.totalShoppingCost, 140.48);
   });
 
   it('supports manual override, preserves it on refresh, restores automatic price, and applies location-specific pricing & isolation', async () => {

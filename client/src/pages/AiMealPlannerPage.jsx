@@ -13,6 +13,7 @@ import {
 } from '../services/api';
 import {
   formatCurrency,
+  getPriceStatusMeta,
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
   SUPPORTED_CURRENCIES,
@@ -509,7 +510,7 @@ export default function AiMealPlannerPage() {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-sm sm:grid-cols-5">
+                  <div className="grid grid-cols-2 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-sm sm:grid-cols-6">
                     <div>
                       <p className="text-xs text-slate-500">Prep Time</p>
                       <p className="font-semibold text-slate-900">
@@ -539,6 +540,19 @@ export default function AiMealPlannerPage() {
                           : saveForm.householdId
                             ? '...'
                             : 'Select household'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500">Cost / Serving</p>
+                      <p className="font-mono font-semibold text-slate-900">
+                        {planCostData?.pricing
+                          ? formatCurrency(
+                              planCostData.pricing.costPerServing,
+                              planCostData.pricing.currency
+                            )
+                          : saveForm.householdId
+                            ? '...'
+                            : '—'}
                       </p>
                     </div>
                     <div>
@@ -640,12 +654,14 @@ export default function AiMealPlannerPage() {
                         <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
                           <tr>
                             <th className="py-2 pr-4">Ingredient</th>
-                            <th className="py-2 px-3 text-right">Qty</th>
+                            <th className="py-2 px-3 text-right">Required Qty</th>
                             {saveForm.householdId && (
+                              <th className="py-2 px-3 text-right">In Pantry</th>
+                            )}
+                            {planCostData?.pricing && (
                               <>
-                                <th className="py-2 px-3 text-right">In Pantry</th>
-                                <th className="py-2 px-3 text-right">Live Rate</th>
-                                <th className="py-2 pl-3 text-right">Est. Price</th>
+                                <th className="py-2 px-3 text-right">Price Reference</th>
+                                <th className="py-2 pl-3 text-right">Estimated Cost</th>
                               </>
                             )}
                           </tr>
@@ -665,9 +681,33 @@ export default function AiMealPlannerPage() {
                             return (
                               <tr key={`${item.name}-${idx}`} className="align-top">
                                 <td className="py-2.5 pr-4">
-                                  <span className="font-medium text-slate-800">
-                                    {item.name}
-                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-medium text-slate-800">
+                                      {item.name}
+                                    </span>
+                                    {pricedItem?.priceStatus && (
+                                      <span
+                                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                          getPriceStatusMeta(
+                                            pricedItem.priceStatus,
+                                            pricedItem.isStale
+                                          ).className
+                                        }`}
+                                      >
+                                        {
+                                          getPriceStatusMeta(
+                                            pricedItem.priceStatus,
+                                            pricedItem.isStale
+                                          ).shortLabel
+                                        }
+                                      </span>
+                                    )}
+                                  </div>
+                                  {pricedItem?.conversionAssumption && (
+                                    <p className="mt-0.5 text-[11px] text-slate-500 italic">
+                                      {pricedItem.conversionAssumption}
+                                    </p>
+                                  )}
                                   {isEditingPrice && saveForm.householdId && (
                                     <form
                                       onSubmit={handleSaveInlinePrice}
@@ -769,42 +809,55 @@ export default function AiMealPlannerPage() {
                                   {item.quantity} {item.unit}
                                 </td>
                                 {saveForm.householdId && (
+                                  <td className="py-2.5 px-3 text-right font-mono text-emerald-700">
+                                    {shoppingItem?.availableInPantry > 0
+                                      ? `${shoppingItem.availableInPantry} ${shoppingItem.unit}`
+                                      : '0'}
+                                  </td>
+                                )}
+                                {planCostData?.pricing && (
                                   <>
-                                    <td className="py-2.5 px-3 text-right font-mono text-emerald-700">
-                                      {shoppingItem?.availableInPantry > 0
-                                        ? `${shoppingItem.availableInPantry} ${shoppingItem.unit}`
-                                        : '0'}
-                                    </td>
                                     <td className="py-2.5 px-3 text-right text-xs">
                                       {pricedItem?.priceEntry ? (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            openInlinePriceEditor(
-                                              rowKey,
-                                              item,
-                                              pricedItem.priceEntry
-                                            )
-                                          }
-                                          className="font-mono text-slate-600 underline hover:text-slate-900 cursor-pointer"
-                                        >
-                                          {formatCurrency(
-                                            pricedItem.priceEntry.priceAmount,
-                                            pricedItem.priceEntry.currency
+                                        <div className="space-y-0.5">
+                                          <p className="font-mono text-slate-700">
+                                            {formatCurrency(
+                                              pricedItem.priceEntry.priceAmount,
+                                              pricedItem.priceEntry.currency
+                                            )}
+                                            /{pricedItem.priceEntry.basisQuantity}
+                                            {pricedItem.priceEntry.basisUnit || 'u'}
+                                          </p>
+                                          {saveForm.householdId && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                openInlinePriceEditor(
+                                                  rowKey,
+                                                  item,
+                                                  pricedItem.priceEntry
+                                                )
+                                              }
+                                              className="text-[11px] font-medium text-slate-500 underline hover:text-slate-900 cursor-pointer"
+                                            >
+                                              {pricedItem.isManualOverride
+                                                ? 'Edit override'
+                                                : 'Correct price'}
+                                            </button>
                                           )}
-                                          /{pricedItem.priceEntry.basisQuantity}
-                                          {pricedItem.priceEntry.basisUnit || 'u'}
-                                        </button>
-                                      ) : (
+                                        </div>
+                                      ) : saveForm.householdId ? (
                                         <button
                                           type="button"
                                           onClick={() =>
                                             openInlinePriceEditor(rowKey, item)
                                           }
-                                          className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 cursor-pointer"
+                                          className="text-[11px] font-medium text-slate-500 underline hover:text-slate-900 cursor-pointer"
                                         >
-                                          + Set price
+                                          Optional: Correct price
                                         </button>
+                                      ) : (
+                                        <span className="text-slate-400">—</span>
                                       )}
                                     </td>
                                     <td className="py-2.5 pl-3 text-right font-mono text-sm">
@@ -816,8 +869,8 @@ export default function AiMealPlannerPage() {
                                           )}
                                         </span>
                                       ) : (
-                                        <span className="font-sans text-xs text-amber-700">
-                                          No price
+                                        <span className="font-sans text-xs text-slate-500">
+                                          Unavailable
                                         </span>
                                       )}
                                     </td>
@@ -872,7 +925,7 @@ export default function AiMealPlannerPage() {
                         Alternative Suggestions &amp; Cost Comparison
                       </h3>
                       <p className="text-xs text-slate-500">
-                        Estimated costs below are calculated deterministically from your household price book.
+                        Estimated costs below are resolved automatically per ingredient (household overrides, live market rates, regional references, or fallback estimates).
                       </p>
                     </div>
 
@@ -918,6 +971,15 @@ export default function AiMealPlannerPage() {
                                     <span className="font-mono font-semibold text-slate-900">
                                       {formatCurrency(
                                         altPricing.totalEstimatedCost,
+                                        altPricing.currency
+                                      )}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-slate-500">Cost / Serving:</span>
+                                    <span className="font-mono font-medium text-slate-700">
+                                      {formatCurrency(
+                                        altPricing.costPerServing,
                                         altPricing.currency
                                       )}
                                     </span>
@@ -976,17 +1038,36 @@ export default function AiMealPlannerPage() {
                                       const altKey = `alt-${idx}-${ingIdx}`;
                                       return (
                                         <li key={ingIdx} className="py-1.5 space-y-1">
-                                          <div className="flex items-center justify-between gap-2">
-                                            <span className="text-slate-800 truncate">
-                                              {ing.name}{' '}
-                                              <span className="font-mono text-slate-500">
-                                                ({ing.quantity} {ing.unit})
+                                          <div className="flex items-start justify-between gap-2">
+                                            <div className="min-w-0">
+                                              <span className="text-slate-800 font-medium">
+                                                {ing.name}{' '}
+                                                <span className="font-mono font-normal text-slate-500">
+                                                  ({ing.quantity} {ing.unit})
+                                                </span>
                                               </span>
-                                            </span>
-                                            {saveForm.householdId ? (
-                                              pricedAltIng?.priceAvailable ? (
+                                              {pricedAltIng?.priceEntry && (
+                                                <p className="text-[10px] text-slate-500">
+                                                  {formatCurrency(
+                                                    pricedAltIng.priceEntry.priceAmount,
+                                                    pricedAltIng.priceEntry.currency
+                                                  )}
+                                                  /{pricedAltIng.priceEntry.basisQuantity}
+                                                  {pricedAltIng.priceEntry.basisUnit || 'u'} ·{' '}
+                                                  {
+                                                    getPriceStatusMeta(
+                                                      pricedAltIng.priceStatus,
+                                                      pricedAltIng.isStale
+                                                    ).shortLabel
+                                                  }
+                                                </p>
+                                              )}
+                                            </div>
+                                            {pricedAltIng?.priceAvailable ? (
+                                              saveForm.householdId ? (
                                                 <button
                                                   type="button"
+                                                  title="Optional: Correct price"
                                                   onClick={() =>
                                                     openInlinePriceEditor(
                                                       altKey,
@@ -1002,16 +1083,23 @@ export default function AiMealPlannerPage() {
                                                   )}
                                                 </button>
                                               ) : (
-                                                <button
-                                                  type="button"
-                                                  onClick={() =>
-                                                    openInlinePriceEditor(altKey, ing)
-                                                  }
-                                                  className="shrink-0 text-[11px] font-medium text-amber-700 underline cursor-pointer"
-                                                >
-                                                  + Set price
-                                                </button>
+                                                <span className="shrink-0 font-mono font-semibold text-slate-900">
+                                                  {formatCurrency(
+                                                    pricedAltIng.estimatedCost,
+                                                    pricedAltIng.currency
+                                                  )}
+                                                </span>
                                               )
+                                            ) : saveForm.householdId ? (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  openInlinePriceEditor(altKey, ing)
+                                                }
+                                                className="shrink-0 text-[11px] font-medium text-slate-500 underline cursor-pointer"
+                                              >
+                                                Correct price
+                                              </button>
                                             ) : (
                                               <span className="text-[11px] text-slate-400">
                                                 —
